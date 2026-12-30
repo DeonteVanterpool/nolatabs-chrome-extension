@@ -1,92 +1,68 @@
-# GranolaTabs Browser Extension
-GranolaTabs is a Chromium/Firefox extension that allows you to manage your tabs in the same way that you would manage a git repository. The syntax behind it is somewhat based on Unix and Git commands.
+# GranolaTabs browser extension
 
-## Table of Contents
-- [Installation](#installation)
-  - [Chrome](#chrome)
-  - [Firefox](#firefox)
-- [Build Procedure](#build-procedure)
-- [Usage](#usage)
-  - [touch \<name\>](#touch-name)
-  - [init \<name\>](#init-name)
-  - [commit "\<message\>"](#commit-message)
-  - [branch \<branchname\>](#branch-branchname)
-  - [checkout \<branchname\>](#checkout-branchname)
-- [Features](#features)
-- [Contributing](#contributing)
-- [Resources](#resources)
-- [Future Roadmap](#future-roadmap)
+GranolaTabs is a Chromium and Firefox extension for organizing browser tabs as versioned repositories. It provides local tab-history workflows and connects to the GranolaTabs API for account and cloud features.
 
-## Installation
+## Requirements
 
-Chrome:
-1. Download `chrome.zip` from the latest release
-2. Unzip the files into its own folder
-3. Open up the page `chrome://extensions`
-4. Enable developer mode
-5. Click "load unpacked"
-6. Select the folder
+- Node.js 18 or newer
+- Rust with the `wasm32-unknown-unknown` target
+- [`wasm-pack`](https://rustwasm.github.io/wasm-pack/installer/)
+- Firebase web-app configuration for the GranolaTabs Firebase project
 
-Firefox:
-1. Download `firefox.zip` from the latest release
-2. Unzip the files into its own folder
-3. Open up the page `about:debugging`
-4. Click "This Firefox"
-5. Click "load temporary add on"
-6. Select the folder
+## Development setup
 
-## Build Procedure
-1. Check if your [Node.js](https://nodejs.org/) version is >= **18**.
-2. Clone this repository.
-3. Run `npm install` to install the dependencies.
-4. Install [wasm-pack](https://wasm-bindgen.github.io/wasm-pack/)
-5. Run `pnpm run build:<firefox|chrome>`
+```sh
+git clone https://github.com/DeonteVanterpool/granolatabs-chrome-extension.git
+cd granolatabs-chrome-extension
+npm ci
+```
 
-## Usage
-The extension will open a new pinned tab when you install it.
-1. First, sign up by entering password. Although free users don't have data sent to the cloud (unless working on someone else's cloud repo), a password is still needed to encrypt sensitive data (tab urls) on your hard drive properly. 
-2. Choose whether you want Unix / Terminal style language, or if you want the UI to be written in Plain English. 
-3. You should be able to login using your password.
+Provide the six Firebase web-app values from the Firebase console before building. These are public client configuration values, not Firebase Admin credentials:
 
-You can then use the command pallete sidebar the left sidebar to manage repositories. Supported commands are listed below:
+```sh
+export FIREBASE_API_KEY="..."
+export FIREBASE_AUTH_DOMAIN="granolatabs.firebaseapp.com"
+export FIREBASE_PROJECT_ID="granolatabs"
+export FIREBASE_STORAGE_BUCKET="..."
+export FIREBASE_MESSAGING_SENDER_ID="..."
+export FIREBASE_APP_ID="..."
+```
 
-### touch <name>
-Create a new repository in the current window. Clears the current tabs.
+Then build for the target browser:
 
-### init <name>
-Create a new repository in the window. Does not clear the current tabs
+```sh
+npm run build:chrome
+# or
+npm run build:firefox
+```
 
-### commit "<message>"
-Commit the current window state to the currently opened repository and branch. 
+The unpacked extension is written to `dist/chrome` or `dist/firefox`. Load the output directory from `chrome://extensions` (with Developer mode enabled) or `about:debugging` in Firefox.
 
-### branch <branchname>
-Creates a branch with branchname if it doesn't exist. 
+`npm test` runs the Jest tests. `npm run storybook` starts the component storybook locally.
 
-### checkout <branchname>
-Opens the tabs in the branch with the name <branchname>.
+## Project layout
 
-## Features
-- `Version Control:` Users can save the current state of their tabs as a "commit" graph.
-- `Encryption:` Tab data is encrypted using a WASM Library written in Rust to ensure user privacy and security.
-- `Storage Migrations:` The extension supports storage migrations to handle changes in the data schema over time, ensuring that users' tab data remains intact and accessible. Migrations are handled by `Dexie.js`.
-- `Diff Based Storage:` Only changes (diffs) between tab states are stored, rather than snapshots, optimizing storage usage and performance. Also potentially reducing the amount of data sent to the server if a cloud sync feature is implemented in the future.
+- `src/entries/` contains the options page, background worker, content script, and React frontend entry points.
+- `src/libs/` contains application logic, API clients, storage, and browser integration.
+- `src/models/` contains the domain models.
+- `src/wasm/crypto/` contains the Rust/WebAssembly cryptography crate.
+- `src/tests/` contains extension tests.
+- `documentation/` contains design notes and implementation documentation.
+
+The IndexedDB rename from NolaTabs to GranolaTabs is migrated on first use; the previous local databases are retained as a recovery copy.
+
+## Related project
+
+The API service lives in the [GranolaTabs backend](https://github.com/DeonteVanterpool/granolatabs-backend).
 
 ## Contributing
-All source code is located in in the `src` folder. Documentatino about how to contribute to this boilerplate is available in the `documentation` folder.
 
-## Resources:
-- [Webpack documentation](https://webpack.js.org/concepts/)
-- [Chrome Extension documentation](https://developer.chrome.com/extensions/getstarted)
+Install dependencies with `npm ci`, configure Firebase for builds that include cloud authentication, and run `npm test` before submitting changes. API requests use `https://api.granolatabs.com`.
 
----
+## Credits
 
-Credit: The Boilerplate for adding React and Webpack support as well as typescript was provided by [Chrome Extension Boilerplate React](https://github.com/lxieyang/chrome-extension-boilerplate-react)
+The initial React/Webpack extension setup was based on [Chrome Extension Boilerplate React](https://github.com/lxieyang/chrome-extension-boilerplate-react).
 
-## Future Roadmap
-- [ ] Cloud signups
-- [ ] Backups on the cloud
-- [ ] End to end encrypted collaboration
-- [ ] List current tabs in UI
-- [ ] Get published on Chrome and Firefox webstore
+## License
 
-Deonte Vanterpool | [Website](https://deontevanterpool.com)
+MIT. See [`LICENSE`](LICENSE).

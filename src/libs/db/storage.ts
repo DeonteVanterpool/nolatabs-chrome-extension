@@ -5,6 +5,7 @@ import * as user from 'src/models/user';
 import {Repository} from 'src/models/git';
 import Result, {err, ok} from 'true-myth/result';
 import {Unit} from 'true-myth';
+import {migrateLegacyDatabase} from 'src/libs/db/migrate_legacy_database';
 
 interface UserInfo {
     username: string,
@@ -87,7 +88,7 @@ export default class LocalDB extends Dexie {
     tabs!: EntityTable<Tab, "id">;
 
     constructor() {
-        super('NolaTabsStorage');
+        super('GranolaTabsStorage');
         this.version(1).stores({
             userInfo: '&singleton',
             userSettings: '&singleton',
@@ -103,6 +104,7 @@ export default class LocalDB extends Dexie {
 }
 
 const db = new LocalDB()
+const dbReady = migrateLegacyDatabase(db, 'NolaTabsStorage');
 
 // repos ON DELETE, CASCADE to commits
 db.repos.hook("deleting", function (repoId, _obj, transaction) {
@@ -117,20 +119,38 @@ db.commits.hook("deleting", function (commitId, _obj, transaction) {
     transaction.table("deletions").where("commitId").equals(commitId).delete();
 });
 
-export const readCommits = async (repoId: string) => await db.transaction('r', [db.commits, db.additions, db.deletions, db.commitsParents, db.tabs], async () => {
-    return await Promise.all((await db.commits.where("repoId").equals(repoId).toArray()).map(async (c) => {
-        let [additions, deletions, parents] = await Promise.all([
-            db.additions.where("commitId").equals(c.hash).toArray(),
-            db.deletions.where("commitId").equals(c.hash).toArray(), db.commitsParents.where("commitId").equals(c.hash).toArray()]);
-        let diff = ({
-            additions: await Promise.all(additions.map(async (a) => {return {tab: (await db.tabs.get(a.tabId))!, after: a.after} satisfies git.Addition})),
-            deletions: deletions.map((d) => {return {index: d.index}})
-        }) satisfies (git.Diff);
-        return ({hash: c.hash, author: c.author, timestamp: new Date(c.timestamp), message: c.message, diff: diff, parents: parents.map(cp => cp.parentId), branch: c.branch} satisfies git.Commit);
-    }));
-});
+export const readCommits = async (repoId: string) => {
+    await dbReady;
+    return await db.transaction('r', [db.commits, db.additions, db.deletions, db.commitsParents, db.tabs], async () => {
+        return await Promise.all((await db.commits.where("repoId").equals(repoId).toArray()).map(async (c) => {
+            let [additions, deletions, parents] = await Promise.all([
+                db.additions.where("commitId").equals(c.hash).toArray(),
+                db.deletions.where("commitId").equals(c.hash).toArray(),
+                db.commitsParents.where("commitId").equals(c.hash).toArray()
+            ]);
+            let diff = ({
+                additions: await Promise.all(additions.map(async (a) => {
+                    return {tab: (await db.tabs.get(a.tabId))!, after: a.after} satisfies git.Addition;
+                })),
+                deletions: deletions.map((d) => {
+                    return {index: d.index};
+                })
+            }) satisfies (git.Diff);
+            return ({
+                hash: c.hash,
+                author: c.author,
+                timestamp: new Date(c.timestamp),
+                message: c.message,
+                diff: diff,
+                parents: parents.map(cp => cp.parentId),
+                branch: c.branch
+            } satisfies git.Commit);
+        }));
+    });
+};
 
 export const readBranchTip = async (branchId: string): Promise<Result<string | null, string>> => {
+    await dbReady;
     const branch = await db.branches.get(branchId);
     if (!branch) {
         return err("no branch for given id: " + branchId)
@@ -139,6 +159,7 @@ export const readBranchTip = async (branchId: string): Promise<Result<string | n
 }
 
 export const readRepoFromCommitHash = async (commitHash: string): Promise<Repo | undefined> => {
+    await dbReady;
     let commit = await db.commits.get(commitHash);
     if (!commit) {
         return undefined;
@@ -146,21 +167,25 @@ export const readRepoFromCommitHash = async (commitHash: string): Promise<Repo |
     return await db.repos.get(commit.repoId);
 }
 
-export const createCommit = async (repoId: string, commit: git.Commit) => await db.transaction('rw', [db.commits, db.additions, db.deletions, db.commitsParents, db.tabs], async () => {
-    await db.commits.add({ hash: commit.hash, repoId: repoId, author: commit.author, timestamp: commit.timestamp.getTime(), message: commit.message, branch: commit.branch });
-    await Promise.all(commit.diff.additions.map(async (a) => {
-        let tabId = await db.tabs.add(a.tab);
-        await db.additions.add({commitId: commit.hash, tabId: tabId, after: a.after});
-    }));
-    await Promise.all(commit.diff.deletions.map(async (d) => {
-        await db.deletions.add({commitId: commit.hash, index: d.index});
-    }));
-    await Promise.all(commit.parents.map(async (p) => {
-        await db.commitsParents.add({commitId: commit.hash, parentId: p});
-    }));
-});
+export const createCommit = async (repoId: string, commit: git.Commit) => {
+    await dbReady;
+    return await db.transaction('rw', [db.commits, db.additions, db.deletions, db.commitsParents, db.tabs], async () => {
+        await db.commits.add({ hash: commit.hash, repoId: repoId, author: commit.author, timestamp: commit.timestamp.getTime(), message: commit.message, branch: commit.branch });
+        await Promise.all(commit.diff.additions.map(async (a) => {
+            let tabId = await db.tabs.add(a.tab);
+            await db.additions.add({commitId: commit.hash, tabId: tabId, after: a.after});
+        }));
+        await Promise.all(commit.diff.deletions.map(async (d) => {
+            await db.deletions.add({commitId: commit.hash, index: d.index});
+        }));
+        await Promise.all(commit.parents.map(async (p) => {
+            await db.commitsParents.add({commitId: commit.hash, parentId: p});
+        }));
+    });
+};
 
 export const upsertBranch = async (id: string, repoId: string, branchName: string, tipHash: string | null) => {
+    await dbReady;
     const existingBranch = await db.branches.get(id);
     if (existingBranch) {
         await db.branches.update(id, {tip: tipHash, repoId, name: branchName});
@@ -170,6 +195,7 @@ export const upsertBranch = async (id: string, repoId: string, branchName: strin
 };
 
 export const fetchMe = async (): Promise<User> => {
+    await dbReady;
     const userInfo = await db.userInfo.get("global_config");
     if (!userInfo) {
         throw new Error("User info not found in storage.");
@@ -194,20 +220,24 @@ export const fetchMe = async (): Promise<User> => {
 }
 
 export const setSettings = async (settings: user.UserSettings): Promise<boolean> => {
+    await dbReady;
     const rows = await db.userSettings.update("global_config", settings);
     return (rows === 1);
 }
 
 export const hasUser = async (): Promise<boolean> => {
+    await dbReady;
     const userInfo = await db.userInfo.get("global_config");
     return !!userInfo;
 }
 
 export const createRepository = async (repo: Repository) => {
+    await dbReady;
     await db.repos.add({...repo} satisfies Repo)
 }
 
 export const fetchRepositories = async (): Promise<Repository[]> => {
+    await dbReady;
     return await db.transaction('r', [db.repos, db.branches], async () => {
         const [repos, allBranches] = await Promise.all([
             db.repos.toArray(),
@@ -231,6 +261,7 @@ export const fetchRepositories = async (): Promise<Repository[]> => {
 }
 
 export const fetchRepositoryIdByName = async (name: string): Promise<Result<string, string>> => {
+    await dbReady;
     const id = await db.repos.where("name").equals(name).toArray();
     if (id.length > 1) {
         return err("multiple repositories with same name");
@@ -243,6 +274,7 @@ export const fetchRepositoryIdByName = async (name: string): Promise<Result<stri
 
 
 export const deleteRepository = async (repoId: string): Promise<Result<Unit, string>> => {
+    await dbReady;
     // these are to handle cascading deletes
     const affectedTables = [
         db.repos,
@@ -260,11 +292,13 @@ export const deleteRepository = async (repoId: string): Promise<Result<Unit, str
 }
 
 export const renameRepository = async (repoId: string, newName: string): Promise<Result<Unit, string>> => {
+    await dbReady;
     await db.repos.update(repoId, {name: newName});
     return ok()
 }
 
 export const createUser = async (user: User): Promise<Result<Unit, string>> => {
+    await dbReady;
     console.log("createUser called with user:", user);
     if (await db.userInfo.get("global_config")) { // user present already in database
         return err("user already exists")
@@ -283,6 +317,7 @@ export const createUser = async (user: User): Promise<Result<Unit, string>> => {
 }
 
 export const saveCommitAndUpdateBranch = async (repoId: string, commit: git.Commit, branchId: string) => {
+    await dbReady;
     const branch = await db.branches.get(branchId);
     if (!branch) {
         throw new Error("Branch not found for given id: " + branchId);
@@ -302,6 +337,7 @@ hookCreateUser.subscribe((_primKey, obj) => {
 })
 
 export const fetchBranchIdByName = async (repoId: string, branchName: string): Promise<Result<string, string>> => {
+    await dbReady;
     const branches = await db.branches.where("repoId").equals(repoId).and(b => b.name === branchName).toArray();
     console.log("branches found for repoId:", repoId, "branchName:", branchName, "branches:", branches);
     console.log(await db.branches.where("repoId").equals(repoId).toArray());
@@ -315,6 +351,7 @@ export const fetchBranchIdByName = async (repoId: string, branchName: string): P
 }
 
 export const fetchBranchById = async (branchId: string): Promise<Result<git.Branch, string>> => {
+    await dbReady;
     const branch = await db.branches.get(branchId);
     if (!branch) {
         return err("no branch for given id: " + branchId);
@@ -328,6 +365,7 @@ export const fetchBranchById = async (branchId: string): Promise<Result<git.Bran
 }
 
 export const fetchBranchesForRepo = async (repoId: string): Promise<Result<git.Branch[], string>> => {
+    await dbReady;
     const branches = await db.branches.where("repoId").equals(repoId).toArray();
     return ok(branches.map(b => ({
         id: b.id,

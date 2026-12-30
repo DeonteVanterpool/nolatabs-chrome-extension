@@ -1,38 +1,25 @@
-## src/pages 
-This directory contains most of actual code that is ran by the extension, including the main extension frontend page.
+# Code layout
 
-`src/pages/Background`
-This directory contains all the code that is ran in the background. This includes keeping the extension page open, and executing commands.
+The extension uses Webpack to build separate browser entry points from `src/entries/`.
 
-`src/pages/Content`
-This directory has all the code that needs to run on the webpage that you're currently on.
+## `src/entries`
 
-`src/pages/Frontend`
-This contains the extension's webpage, built using React.
+- `background/` implements the extension background worker.
+- `content/` implements the script injected into web pages.
+- `frontend/` contains the React-based GranolaTabs interface.
+- `options/` contains the extension options page.
 
-`src/pages/Options` 
-This contains the extension's settings page.
+## `src/libs`
 
-`src/pages/models`
-This directory has the domain models.
+Shared application code, including browser integration, API clients, cryptography handlers, local persistence, and domain logic.
 
-`src/pages/repository`
-This project uses the repository pattern. Repository files handle external data accesses and mutation.
+## Other source directories
 
-`src/pages/services`
-This project uses the Functional Core, Imperative Shell design pattern. This directory is the imperative shell. It is the part of the business logic that deals with side effects.
-
-`src/pages/logic`
-This directory is the functional core of the project. It has all the pure functions for the project. Unit tests should be on the functions in this file.
-
-`src/pages/api`
-This directory handles the client API calls to the backend.
-
-## src/wasm
-This project uses webassembly. Any libraries in Webassembly will go here.
-
-## src/tests
-This directory contains all the tests for the frontend of the project
+- `src/models/`: domain types and models.
+- `src/tests/`: Jest tests.
+- `src/wasm/crypto/`: Rust crate compiled to WebAssembly for browser cryptography.
+- `src/assets/`: images and other static assets.
 
 ## Backend
-For the backend, please look at [Nolatabs Backend](https://github.com/DeonteVanterpool/nolatabs-backend)
+
+The Rust/Axum API and its local development instructions are in the [GranolaTabs backend repository](https://github.com/DeonteVanterpool/granolatabs-backend).

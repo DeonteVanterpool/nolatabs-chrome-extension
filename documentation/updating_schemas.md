@@ -1,10 +1,15 @@
-## State
-It is important to keep storage schemas up to date. This document outlines the steps to update storage schemas effectively. The **state** and **settings** objects are crucial components of the storage schema.
+# Updating local storage schemas
 
-In order to update the state or settings schema, follow these steps:
-1. create a new type for the new version of the schema
-2. create migration functions to convert from the old version to the new version and vice versa
-3. update the LATEST_VERSION and LATEST_STATE constants to point to the new version, as well as LATEST_SETTINGS if applicable
-4. update the State and Settings types to include the use of the new version
+GranolaTabs stores persistent browser data in two Dexie/IndexedDB databases:
 
-This process ensures that the storage schema remains current and compatible with existing data. It prevents data loss and maintains the integrity of the storage system.
+- `LocalDB` in `src/libs/db/storage.ts` stores user information, settings, repositories, branches, commits, and tabs.
+- `LocalState` in `src/libs/db/state.ts` stores the repository/branch associated with each browser window.
+
+Both databases currently use schema version 1. When changing a table or index:
+
+1. Update the relevant `stores(...)` declaration and increment that database's Dexie version.
+2. Add a `.upgrade(...)` migration when existing rows must be transformed; keep it safe for users upgrading from every previously released schema.
+3. Test both a fresh database and an upgrade from the previous schema, including primary keys and references between tables.
+4. Keep migrations for `NolaTabsStorage` and `NolaTabsState` in mind: the first GranolaTabs access copies legacy data into the new database names and retains the old databases as recovery copies.
+
+Do not change the legacy database names or remove their copy path until the old data has been migrated for all supported users.
