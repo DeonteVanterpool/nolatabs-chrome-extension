@@ -13,15 +13,18 @@
 //! Note: this library is single threaded because Javascript is single threaded. It will most
 //! likely panic on multithreaded code
 
-use openmls_traits::signatures::Signer;
 use crate::mls_helpers;
+use ml_dsa::{ExpandedSigningKey, MlDsa87, Seed};
 use openmls::key_packages::KeyPackage as OpenMlsKeyPackage;
 use openmls::prelude::tls_codec::Serialize as SerializeOpenMLS;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::signatures::Signer;
+use serde::Deserialize;
 use std::cell::RefCell;
 use std::ops::Deref;
+use zeroize::Zeroize;
 use zeroize::ZeroizeOnDrop;
 
 use wasm_bindgen::prelude::*;
@@ -169,9 +172,85 @@ pub fn sign(message: &[u8]) -> Result<Vec<u8>, JsError> {
     CREDENTIALS.with(|c| {
         let c_ref = c.borrow();
         let credentials = c_ref.as_ref().ok_or(mls_helpers::MlsError::NoCredentials)?;
-        let signature = credentials.skp.sign(message).map_err(|e| JsError::new(&format!("Signing failed: {e:?}")))?;
+        let signature = credentials
+            .skp
+            .sign(message)
+            .map_err(|e| JsError::new(&format!("Signing failed: {e:?}")))?;
         Ok(signature)
     })
+}
+
+#[derive(Deserialize)]
+struct SerializedSigningKey {
+    private: Vec<u8>,
+}
+
+fn sign_keypair_with_context(
+    keypair: &SignatureKeyPair,
+    message: &[u8],
+    context: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    // OpenMLS exposes empty-context signing only, so read its serialized ML-DSA seed temporarily.
+    let mut serialized_key = serde_json::to_vec(keypair)
+        .map_err(|e| JsError::new(&format!("Could not serialize signing key: {e}")))?;
+    let key_material = serde_json::from_slice::<SerializedSigningKey>(&serialized_key);
+    serialized_key.zeroize();
+    let mut key_material = key_material
+        .map_err(|e| JsError::new(&format!("Could not read signing key: {e}")))?
+        .private;
+
+    let result = (|| {
+        let seed: &Seed = key_material
+            .as_slice()
+            .try_into()
+            .map_err(|_| JsError::new("Invalid ML-DSA-87 signing key length"))?;
+        let signature = ExpandedSigningKey::<MlDsa87>::from_seed(seed)
+            .sign_deterministic(message, context)
+            .map_err(|e| JsError::new(&format!("Signing failed: {e:?}")))?;
+        Ok(signature.encode().to_vec())
+    })();
+    key_material.zeroize();
+    result
+}
+
+/// Sign with the request path as the ML-DSA context used by the backend.
+#[wasm_bindgen]
+pub fn sign_with_context(message: &[u8], context: &[u8]) -> Result<Vec<u8>, JsError> {
+    CREDENTIALS.with(|c| {
+        let c_ref = c.borrow();
+        let credentials = c_ref.as_ref().ok_or(mls_helpers::MlsError::NoCredentials)?;
+        sign_keypair_with_context(&credentials.skp, message, context)
+    })
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+    use ml_dsa::{
+        EncodedSignature, EncodedVerifyingKey, Keypair, Signature, SigningKey, VerifyingKey,
+    };
+
+    #[test]
+    fn signs_with_the_requested_context() {
+        let seed = Seed::default();
+        let key = SigningKey::<MlDsa87>::from_seed(&seed);
+        let public_key = key.verifying_key().encode().to_vec();
+        let keypair =
+            SignatureKeyPair::from_raw(SignatureScheme::MLDSA87, seed.to_vec(), public_key.clone());
+        let message = b"request body";
+        let context = b"/auth/me";
+        let signature = sign_keypair_with_context(&keypair, message, context).unwrap();
+
+        let encoded_public_key: &EncodedVerifyingKey<MlDsa87> =
+            public_key.as_slice().try_into().unwrap();
+        let verifying_key = VerifyingKey::<MlDsa87>::decode(encoded_public_key);
+        let encoded_signature: &EncodedSignature<MlDsa87> =
+            signature.as_slice().try_into().unwrap();
+        let signature = Signature::<MlDsa87>::decode(encoded_signature).unwrap();
+
+        assert!(verifying_key.verify_with_context(message, context, &signature));
+        assert!(!verifying_key.verify_with_context(message, b"/backup/list", &signature));
+    }
 }
 
 /// returns serialized welcome message (Vec<u8>). The key package has to be retrieved from the other user in some way. Most likely via a server storing key packages for users

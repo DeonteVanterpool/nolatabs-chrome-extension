@@ -1,4 +1,4 @@
-import {log_out, get_public_key, sign, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init} from 'src/wasm/crypto/pkg/crypto.js';
+import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init} from 'src/wasm/crypto/pkg/crypto.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -121,8 +121,8 @@ export function public_key(): Uint8Array {
     return get_public_key();
 }
 
-export function sign_message(data: Uint8Array): Uint8Array {
-    return sign(data);
+export function sign_message(data: Uint8Array, context?: Uint8Array): Uint8Array {
+    return context ? sign_with_context(data, context) : sign(data);
 }
 
 export function uint8ArrayToHex(arr: Uint8Array): string {
