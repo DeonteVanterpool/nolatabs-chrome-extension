@@ -7,7 +7,6 @@ GranolaTabs is a Chromium and Firefox extension for organizing browser tabs as v
 - Node.js 18 or newer
 - Rust with the `wasm32-unknown-unknown` target
 - [`wasm-pack`](https://rustwasm.github.io/wasm-pack/installer/)
-- Firebase web-app configuration for the GranolaTabs Firebase project
 
 ## Development setup
 
@@ -17,18 +16,7 @@ cd granolatabs-chrome-extension
 npm ci
 ```
 
-Provide the six Firebase web-app values from the Firebase console before building. These are public client configuration values, not Firebase Admin credentials:
-
-```sh
-export FIREBASE_API_KEY="..."
-export FIREBASE_AUTH_DOMAIN="granolatabs.firebaseapp.com"
-export FIREBASE_PROJECT_ID="granolatabs"
-export FIREBASE_STORAGE_BUCKET="..."
-export FIREBASE_MESSAGING_SENDER_ID="..."
-export FIREBASE_APP_ID="..."
-```
-
-Then build for the target browser:
+Build for the target browser:
 
 ```sh
 npm run build:chrome
@@ -57,7 +45,7 @@ The API service lives in the [GranolaTabs backend](https://github.com/DeonteVant
 
 ## Contributing
 
-Install dependencies with `npm ci`, configure Firebase for builds that include cloud authentication, and run `npm test` before submitting changes. API requests use `https://api.granolatabs.com`.
+Install dependencies with `npm ci`, and run `npm test` before submitting changes. API requests use `https://api.granolatabs.com`.
 
 ## Credits
 

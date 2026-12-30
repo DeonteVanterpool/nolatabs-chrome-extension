@@ -16,12 +16,3 @@ declare module '*.woff' { const url: string; export default url; }
 declare module '*.woff2' { const url: string; export default url; }
 declare module '*.ttf' { const url: string; export default url; }
 declare module '*.eot' { const url: string; export default url; }
-
-declare const __FIREBASE_CONFIG__: {
-  apiKey: string;
-  authDomain: string;
-  projectId: string;
-  storageBucket: string;
-  messagingSenderId: string;
-  appId: string;
-};
