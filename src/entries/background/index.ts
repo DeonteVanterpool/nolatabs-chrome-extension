@@ -2,7 +2,7 @@ import {Message, WelcomeMessage} from "src/models/messages";
 import "./commands";
 import * as unix from "src/libs/handlers/unix";
 import * as user from "src/libs/handlers/user";
-import {openWelcomePage} from "src/libs/handlers/welcome";
+import {openWelcomePage, watchDuplicateTabs} from "src/libs/handlers/welcome";
 import {fetchMe} from "src/libs/db/storage";
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
@@ -19,9 +19,11 @@ chrome.runtime.onInstalled.addListener(async () => {
     await openWelcomePage();
 });
 
+watchDuplicateTabs();
+
 chrome.windows.onCreated.addListener(async (window) => {
     if (window.type === "normal") { // don't open the page if the new window is a popup
-        await openWelcomePage();
+        await openWelcomePage(window.id);
     }
 });
 
@@ -31,7 +33,7 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
         return;
     }
     if ((await chrome.windows.get(windowId)).type === "normal") {
-        await openWelcomePage();
+        await openWelcomePage(windowId);
     }
 })
 
