@@ -1,29 +1,19 @@
-import React, {useState} from "react";
+import React, {FormEvent, useState} from "react";
 import LogoIcon from 'src/assets/img/logo.svg';
 import BackIcon from 'src/assets/img/back-arrow.svg';
 import Button from "../../components/Button/Button";
 
 type Option = "welcome" | "commandStyle";
 
-interface cloudLoginForm {
-    email: string,
-    password: string,
-}
-
 interface Props {
     select: (option: Option) => void;
 }
 
-const cloudlogin = (form: cloudLoginForm) => {
-    console.error("unimplemented!");
-}
-
 const CloudLoginStep: React.FC<Props> = ({select}) => {
-    const [password, setPassword] = useState<string>("")
-    const [email, setEmail] = useState<string>("")
-    const handleSubmit = async () => {
-        cloudlogin({email, password});
-        select("commandStyle");
+    const [error, setError] = useState("");
+    const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        setError("Cloud login is not available yet.");
     }
 
     return (
@@ -31,9 +21,10 @@ const CloudLoginStep: React.FC<Props> = ({select}) => {
             <h1>Cloud Login</h1>
             <LogoIcon className="logo" />
             <form onSubmit={handleSubmit}>
-                <input onChange={(e) => setEmail(e.target.value)} type="text" placeholder="Email..." name="email" />
-                <input onChange={(e) => setPassword(e.target.value)} type="password" placeholder="Password..." name="password" />
-                <button onSubmit={handleSubmit} type="submit">Continue</button>
+                <input type="email" placeholder="Email..." name="email" required />
+                <input type="password" placeholder="Password..." name="password" required />
+                <button type="submit">Continue</button>
+                {error && <p role="alert">{error}</p>}
             </form>
             <div className="back-button">
                 <Button onClick={() => select("welcome")} variant="borderless" icon={<BackIcon />} label="Back" />

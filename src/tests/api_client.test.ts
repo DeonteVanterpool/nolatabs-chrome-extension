@@ -98,3 +98,29 @@ test("checkout reads the redirect URL from the API's JSON response", async () =>
     subscription_type: 'synccollaborate',
   });
 });
+
+test('reads the raw account salt returned by the backend', async () => {
+  const salt = Uint8Array.from({ length: 16 }, (_, index) => index + 128);
+  mockFetch.mockResolvedValue({
+    ok: true,
+    status: 200,
+    arrayBuffer: async () => salt.buffer,
+  });
+  const result = await new ApiClient('http://localhost:3892').getSalt('user');
+  expect(result).toEqual({ isOk: true, value: salt });
+});
+
+test('confirms a device using its public key as the signed text body', async () => {
+  mockFetch.mockResolvedValue({ ok: true, status: 200 });
+  const result = await new ApiClient('http://localhost:3892').confirmAddDevice(
+    'abcd'
+  );
+  expect(result.isOk).toBe(true);
+  const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
+  expect(url).toBe('http://localhost:3892/devices/add');
+  expect(options.body).toBe('abcd');
+  expect(new Headers(options.headers).get('Content-Type')).toBe('text/plain');
+  const [message, context] = (crypto.sign_message as jest.Mock).mock.calls[0];
+  expect(message.slice(8)).toEqual(new TextEncoder().encode('abcd'));
+  expect(context).toEqual(new TextEncoder().encode('/devices/add'));
+});

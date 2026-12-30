@@ -53,6 +53,7 @@ export type BackupPayload = {
 type RequestOptions = {
   method?: string;
   body?: string;
+  contentType?: string;
   signing?: 'body' | 'authenticated';
 };
 
@@ -98,7 +99,7 @@ export class ApiClient {
     const headers = new Headers();
 
     if (options.body !== undefined) {
-      headers.set('Content-Type', 'application/json');
+      headers.set('Content-Type', options.contentType ?? 'application/json');
     }
 
     if (options.signing) {
@@ -227,17 +228,11 @@ export class ApiClient {
       `/auth/salt/${encodeURIComponent(userId)}`,
       {},
       async (response) => {
-        const value: unknown = await response.json();
-        if (
-          !Array.isArray(value) ||
-          value.length !== 16 ||
-          value.some(
-            (byte) => !Number.isInteger(byte) || byte < 0 || byte > 255
-          )
-        ) {
+        const value = new Uint8Array(await response.arrayBuffer());
+        if (value.length !== 16) {
           throw new Error('account salt must contain 16 bytes');
         }
-        return Uint8Array.from(value);
+        return value;
       }
     );
   }
@@ -273,11 +268,14 @@ export class ApiClient {
   }
 
   confirmAddDevice(publicKey: string): Promise<Result<void, string>> {
-    const url = new URL('/devices/add', this.baseUrl);
-    url.searchParams.set('public_key', publicKey);
     return this.request(
-      `${url.pathname}${url.search}`,
-      { method: 'POST', signing: 'authenticated' },
+      '/devices/add',
+      {
+        method: 'POST',
+        body: publicKey,
+        contentType: 'text/plain',
+        signing: 'authenticated',
+      },
       async () => undefined
     );
   }
