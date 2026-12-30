@@ -12,7 +12,7 @@ Commit {
 
 This is the structure of a commit as of `2025-08-30`. You maybe wondering why we don't store the children of each commit. It isn't uncommon to want to move forward in commit history. For example, building snapshots requires you to go from the root, and continually move forward while applying deltas to the current commit's state. Storing children seems like it would help with that, but this (mostly) an illusion.
 
-![Image of Incorrect Snapshot Building Dilemma](https://github.com/DeonteVanterpool/nolatabs-chrome-extension/blob/main/documentation/assets/buildingSnapshots.jpg?raw=true)
+![Image of Incorrect Snapshot Building Dilemma](https://github.com/DeonteVanterpool/granolatabs-chrome-extension/blob/main/documentation/assets/buildingSnapshots.jpg?raw=true)
 
 #### Multiple Paths from Root to Later Node
 The first problem is that commit history is a graph, and not a line. This means that "backwards" exists if we store the parents, since the graph is directional and flows one way (toward the root). However, the idea of moving "forwards" in a direct acyclic graph doesn't exists, since there can be multiple paths away from the initial commit. This creates a problem with regards to efficiency because if we want to build a snapshot from the initial commit, we have to know which path to take. Unless we want to try each path until we find the correct one, which is inefficient, we have to store some extra data to know which path to take. Therefore, storing children doesn't actually solve the problem of building snapshots, and makes that algorithm more inefficient since we still have to know which child to take. Nor does it solve the second problem.

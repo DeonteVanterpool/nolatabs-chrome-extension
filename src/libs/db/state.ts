@@ -1,6 +1,7 @@
 import {Dexie, EntityTable} from 'dexie';
 import {Result} from 'true-myth';
 import {err, ok} from 'true-myth/result';
+import {migrateLegacyDatabase} from 'src/libs/db/migrate_legacy_database';
 Dexie.debug = true;
 
 interface State {
@@ -14,7 +15,7 @@ export default class LocalState extends Dexie {
     state!: EntityTable<State, "windowId">;
 
     constructor() {
-        super('NolaTabsState');
+        super('GranolaTabsState');
         this.version(1).stores({
             state: 'windowId, sessionId, &repoId, &branchId', // one repo per session
         });
@@ -22,8 +23,10 @@ export default class LocalState extends Dexie {
 }
 
 const db = new LocalState()
+const dbReady = migrateLegacyDatabase(db, 'NolaTabsState');
 
 export async function fetchCurrentlyOpenedBranchForRepo(repoId: string): Promise<Result<string, string>> {
+    await dbReady;
     const repoState = await db.state.where("repoId").equals(repoId).toArray();
     if (repoState.length === 0) {
         return err(`Repo state not found for repoId: ${repoId}`);
@@ -34,16 +37,19 @@ export async function fetchCurrentlyOpenedBranchForRepo(repoId: string): Promise
 }
 
 export async function fetchBranchesForRepo(repoId: string): Promise<string[]> {
+    await dbReady;
     const repoState = await db.state.where("repoId").equals(repoId).toArray();
     return repoState.map((v) => v.branchId);
 }
 
 export async function fetchCurrentlyOpenedRepositories(): Promise<string[]> {
+    await dbReady;
     const windows = await db.state.toArray();
     return windows.map((w) => w.repoId);
 }
 
 export async function deleteRepository(repoId: string) {
+    await dbReady;
     const deleted = await db.state.where("repoId").equals(repoId).delete();
     if (deleted === 0) {
         throw new Error(`Repo state not found for repoId: ${repoId}`);
@@ -72,6 +78,7 @@ async function normalizeWindowId(windowId: number | null): Promise<number> {
 }
 
 export async function updateWindowStateForRepo(windowId: number | null, sessionId: string | null, repoId: string, branchId: string) {
+    await dbReady;
     await db.transaction("rw", [db.state], async () => {
         const normalized = await normalizeWindowId(windowId);
 
@@ -93,16 +100,19 @@ export async function updateWindowStateForRepo(windowId: number | null, sessionI
 
 /** Returns true if the windowId was updated. Returns false if session id could not be found in db */
 export async function updateWindowIdForSession(sessionId: string, windowId: number): Promise<boolean> {
+    await dbReady;
     const modified = await db.state.where("sessionId").equals(sessionId).modify({windowId});
     return !!modified
 }
 
 export async function createWindowStateForRepo(windowId: number | null, sessionId: string | null, repoId: string, branchId: string) {
+    await dbReady;
     windowId = await normalizeWindowId(windowId);
     console.log(`Creating window state for repoId: ${repoId}, branchId: ${branchId}, windowId: ${windowId}, sessionId: ${sessionId}`);
     await db.state.add({windowId, sessionId, repoId, branchId});
 }
 
 export async function fetchStateForWindow(windowId: number) {
+    await dbReady;
     return await db.state.get(windowId);
 }

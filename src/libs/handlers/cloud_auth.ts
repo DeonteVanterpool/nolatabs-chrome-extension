@@ -7,18 +7,7 @@ import Result from "true-myth/result";
 import { ok, err } from "true-myth/result";
 import {firebaseError} from "src/libs/logic/auth";
 
-// Your web app's Firebase configuration
-const firebaseConfig = {
-  apiKey: "AIzaSyBGu4f2p3FAkCvPjCRbpHUsKEhREHAm-TA",
-  authDomain: "nolatabs.firebaseapp.com",
-  projectId: "nolatabs",
-  storageBucket: "nolatabs.firebasestorage.app",
-  messagingSenderId: "165015137857",
-  appId: "1:165015137857:web:5aa404d641da9cc0b9a0c0"
-};
-
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
+const app = initializeApp(__FIREBASE_CONFIG__);
 
 export async function signupFirebase(email: string, password: string): Promise<Result<User, string>> {
     const auth = getAuth();

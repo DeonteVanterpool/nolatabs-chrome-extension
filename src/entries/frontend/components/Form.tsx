@@ -30,7 +30,7 @@ const Form: React.FC<Props> = ({onSubmit}: Props) => {
 
     return <div className="SignUpPage">
         <h1>Login</h1>
-        <h2>NolaTabs</h2>
+        <h2>GranolaTabs</h2>
         <form onSubmit={handleLogin}>
             <label>Password:
                 <input autoFocus={true} type="password" onChange={handlePasswordChange}></input>

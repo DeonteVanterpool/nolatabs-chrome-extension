@@ -1,11 +1,11 @@
 {
   "name": "GranolaTabs - Git Based Tab Manager",
   "version": "5.0.4",
-  "description": "This is a chrome extension for managing your tabs efficiently. Behind the scenes, it is based on Git version control system. This makes it powerful because it allows you a lot of flexibility in managing and versioning your tabs. For the average user, it is a simple tab manager that allows you to save and restore your tabs easily. For the power user, it is a powerful tool that allows you to manage your tabs like a pro.",
+  "description": "Manage browser tabs as versioned repositories, with simple save-and-restore workflows and branch and commit history for power users.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DeonteVanterpool/nolatabs-chrome-extension"
+    "url": "https://github.com/DeonteVanterpool/granolatabs-chrome-extension"
   },
   "devContentSecurityPolicy": "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'",
   "scripts": {

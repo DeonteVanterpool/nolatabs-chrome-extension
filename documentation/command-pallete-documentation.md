@@ -1,4 +1,6 @@
 
+> This is a static command-palette mockup, not a current inventory of implemented commands. For behavior, refer to the command handlers in `src/entries/frontend/pages/Main.tsx`.
+
 <style>
   .wrap { padding: 1rem 0; }
   .panel { border-radius: var(--border-radius-lg); border: 0.5px solid var(--color-border-tertiary); display: flex; width: 100%; }
@@ -92,7 +94,7 @@
       </div>
       <div class="cmd-row">
         <span class="n-cmd">share</span>
-        <div style="width: 100%"><span class="n-desc">Creates a shareable link to a copy of the repository for the user. This link works for people who aren't users of nolatabs</span><br><span class="n-arg-necessary">email | link | code</span></div>
+        <div style="width: 100%"><span class="n-desc">Creates a shareable link to a copy of the repository for the user. This link works for people who aren't GranolaTabs users.</span><br><span class="n-arg-necessary">email | link | code</span></div>
       </div>
       </div>
     </div>
