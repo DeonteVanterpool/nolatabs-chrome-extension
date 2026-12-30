@@ -36,22 +36,6 @@ if (fileSystem.existsSync(secretsPath)) {
 const TARGET_BROWSER = process.env.TARGET_BROWSER || 'chrome';
 const isDevelopment = process.env.NODE_ENV !== 'production';
 const buildPath = path.resolve(__dirname, `dist/${TARGET_BROWSER}`);
-const firebaseConfig = {
-    apiKey: process.env.FIREBASE_API_KEY,
-    authDomain: process.env.FIREBASE_AUTH_DOMAIN,
-    projectId: process.env.FIREBASE_PROJECT_ID,
-    storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
-    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID,
-    appId: process.env.FIREBASE_APP_ID,
-};
-const missingFirebaseConfig = Object.entries(firebaseConfig)
-    .filter(([, value]) => !value)
-    .map(([key]) => `FIREBASE_${key.replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase()}`);
-
-if (missingFirebaseConfig.length > 0) {
-    throw new Error(`Missing Firebase configuration: ${missingFirebaseConfig.join(', ')}`);
-}
-
 var options = {
     mode: process.env.NODE_ENV || 'development',
     experiments: {
@@ -240,7 +224,6 @@ var options = {
         }),
         new webpack.DefinePlugin({
             'process.env.TARGET_BROWSER': JSON.stringify(TARGET_BROWSER),
-            __FIREBASE_CONFIG__: JSON.stringify(firebaseConfig),
             'typeof browser': JSON.stringify(TARGET_BROWSER === 'firefox' ? 'object' : 'undefined'),
         }),
         new CopyWebpackPlugin({
