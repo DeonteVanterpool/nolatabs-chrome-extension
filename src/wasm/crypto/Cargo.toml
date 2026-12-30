@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 getrandom = { version = "0.2.17", features = ["js"] }
 lazy_static = "1.5.0"
+ml-dsa = "0.1.1"
 openmls = { git = "https://github.com/openmls/openmls", features = ["js", "draft-ietf-mls-pq-ciphersuites"] } # need github to get post quantum cipher suites
 openmls_basic_credential = { git = "https://github.com/openmls/openmls", features=["draft-ietf-mls-pq-ciphersuites"] }
 openmls_rust_crypto = { git = "https://github.com/openmls/openmls", features=["draft-ietf-mls-pq-ciphersuites"] }
