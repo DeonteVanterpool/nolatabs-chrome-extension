@@ -43,9 +43,9 @@ function encodeBytes(_key: string, value: unknown): unknown {
 
 async function requireCredentials() {
     const credentials = await getCloudCredentials();
-    if (!credentials) throw new Error('Backups require a cloud account');
+    if (!credentials) throw new Error('Create a cloud account to use this');
     if (!await crypto.isLoggedIn() || !crypto.hasBackupKey()) {
-        throw new Error('Lock and unlock the extension to enable backups');
+        throw new Error('Lock and unlock the extension to use cloud settings');
     }
     return credentials;
 }
@@ -154,17 +154,45 @@ export async function getBackupStatus(): Promise<BackupStatus> {
     };
 }
 
-export async function saveBackupSchedule(schedule: BackupSchedule): Promise<void> {
+export type Preferences = Pick<AccountSettings,
+    'preferred_command_style' | 'auto_commit_behaviour' | 'auto_commit_timer_interval' |
+    'auto_commit_count_interval' | 'auto_pull_behaviour' | 'auto_pull_timer_interval'>;
+
+export async function getPreferences(): Promise<Preferences> {
     const {accountId} = await requireCredentials();
     cachedSettings = undefined;
-    const current = await fetchSettings(accountId);
-    const updated: UpdateAccountSettings = {
-        ...current,
-        // The server reads and writes this field with different spellings.
-        preferred_command_style: current.preferred_command_style === 'plain-english style' ? 'plain-english' : 'unix',
+    const settings = await fetchSettings(accountId);
+    return {
+        preferred_command_style: settings.preferred_command_style,
+        auto_commit_behaviour: settings.auto_commit_behaviour,
+        auto_commit_timer_interval: settings.auto_commit_timer_interval,
+        auto_commit_count_interval: settings.auto_commit_count_interval,
+        auto_pull_behaviour: settings.auto_pull_behaviour,
+        auto_pull_timer_interval: settings.auto_pull_timer_interval,
+    };
+}
+
+export function savePreferences(preferences: Preferences): Promise<void> {
+    return updateAccountSettings(preferences);
+}
+
+export function saveBackupSchedule(schedule: BackupSchedule): Promise<void> {
+    return updateAccountSettings({
         auto_push_behaviour: schedule.behaviour,
         auto_push_timer_interval: schedule.intervalMs,
         auto_push_count_interval: schedule.commitCount,
+    });
+}
+
+async function updateAccountSettings(changes: Partial<AccountSettings>): Promise<void> {
+    const {accountId} = await requireCredentials();
+    cachedSettings = undefined;
+    const current = await fetchSettings(accountId);
+    const merged = {...current, ...changes};
+    const updated: UpdateAccountSettings = {
+        ...merged,
+        // The server reads and writes this field with different spellings.
+        preferred_command_style: merged.preferred_command_style === 'plain-english style' ? 'plain-english' : 'unix',
     };
     const result = await client.updateSettings(updated);
     if (result.isErr) throw new Error(result.error);

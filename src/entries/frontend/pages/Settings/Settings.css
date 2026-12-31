@@ -4,8 +4,106 @@
     border: 2px solid grey;
     width: 80vw;
     height: 80vh;
-    overflow-y: auto;
+    display: flex;
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
+}
+
+.settings-tabs {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    width: 180px;
+    padding-top: 12px;
+    border-right: 1px solid lightgrey;
+    overflow-y: auto;
+}
+
+.settings-tabs button {
+    width: 100%;
+    flex-shrink: 0;
+    padding: 0 16px;
+    border-left: 4px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--foreground);
+}
+
+.settings-tabs button:hover,
+.settings-tabs button:focus-visible,
+.settings-tabs button[aria-current="page"] {
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border-left-color: var(--primary);
+}
+
+.settings-panel {
+    flex: 1;
+    min-width: 0;
+    padding: 0 24px 24px;
+    overflow-y: auto;
+}
+
+.settings-panel h2 {
+    padding: 0;
+}
+
+.settings-panel form,
+.settings-panel fieldset,
+.settings-panel > div {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.settings-panel fieldset {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: none;
+}
+
+.settings-panel label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    max-width: 360px;
+    font-weight: 600;
+}
+
+.settings-panel input,
+.settings-panel select {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid grey;
+    border-radius: var(--border-radius);
+    background: white;
+    color: var(--foreground);
+    font: inherit;
+    font-weight: normal;
+}
+
+.settings-panel input:focus,
+.settings-panel select:focus {
+    outline: 2px solid var(--primary);
+}
+
+.settings-panel label.checkbox {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+
+.settings-panel label.checkbox input {
+    width: auto;
+    accent-color: var(--primary);
+}
+
+.settings-panel button:disabled,
+.settings-panel fieldset:disabled button {
+    opacity: 0.5;
+    cursor: default;
 }

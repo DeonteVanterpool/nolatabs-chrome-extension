@@ -1,4 +1,13 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage;
+
+export interface PreferencesGetMessage {
+    kind: "preferencesget",
+};
+
+export interface PreferencesSaveMessage {
+    kind: "preferencessave",
+    preferences: import("src/libs/handlers/backup").Preferences,
+};
 
 export interface BackupNowMessage {
     kind: "backupnow",
