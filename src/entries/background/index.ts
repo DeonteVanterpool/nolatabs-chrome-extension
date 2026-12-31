@@ -7,7 +7,7 @@ import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPending
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
-import {backupNow, getBackupStatus, runScheduledBackup, saveBackupSchedule} from "src/libs/handlers/backup";
+import {backupNow, getBackupStatus, getPreferences, runScheduledBackup, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
@@ -346,6 +346,13 @@ const router = async (message: Message) => {
                 break;
             case "backupschedule":
                 await saveBackupSchedule(message);
+                response = {success: true};
+                break;
+            case "preferencesget":
+                response = {success: true, preferences: await getPreferences()};
+                break;
+            case "preferencessave":
+                await savePreferences(message.preferences);
                 response = {success: true};
                 break;
             default:

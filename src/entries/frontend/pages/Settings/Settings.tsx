@@ -4,6 +4,7 @@ import {UserSettings} from 'src/models/user';
 import Button from '../../components/Button/Button';
 import {start_checkout} from 'src/libs/api/client';
 import BackupSettings from './BackupSettings';
+import PreferenceSettings from './PreferenceSettings';
 import {CloudApproveMessage, CloudEnrollMessage, CloudRequestsMessage, CloudSignupCheckMessage, CloudSignupMessage} from 'src/models/messages';
 import type {DeviceRequest} from 'src/libs/api/cloud';
 
@@ -11,7 +12,10 @@ interface Props {
     handleSave: (arg0: UserSettings) => void | Promise<void>;
 }
 
+const tabs = ["Account", "Devices", "Backups", "Preferences", "Subscription"] as const;
+
 const Settings: React.FC<Props> = ({handleSave}: Props) => {
+    const [tab, setTab] = useState<typeof tabs[number]>("Account");
     const [username, setUsername] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
@@ -163,32 +167,56 @@ const Settings: React.FC<Props> = ({handleSave}: Props) => {
     };
 
     return <div className="settings">
-        <Button label={"purchase cloudSync"} onClick={handleStartCheckout}></Button>
-        <Button label={"purchase SyncCollabroate"} onClick={handleStartCheckoutSyncCollab}></Button>
-        <BackupSettings />
-        <form onSubmit={handleSignup}>
-            <h2>Create a cloud account</h2>
-            <input aria-label="Username" value={username} onChange={(event) => setUsername(event.target.value)} required />
-            <input aria-label="Email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
-            <input aria-label="Local password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
-            <button type="submit" disabled={cloudBusy}>Sign up</button>
-            <button type="button" disabled={cloudBusy} onClick={finishSignup}>Finish signup after email verification</button>
-            <button type="button" disabled={cloudBusy} onClick={enrollExistingAccount}>Enable login for an existing account</button>
-        </form>
-        <form onSubmit={handleApproval}>
-            <h2>Approve a device</h2>
-            <button type="button" disabled={cloudBusy} onClick={loadRequests}>Load requests</button>
-            <select aria-label="Device request" value={requestId} onChange={(event) => setRequestId(event.target.value)} required>
-                <option value="">Select a device</option>
-                {requests.map(request => <option key={request.request_id} value={request.request_id}>
-                    {request.device_id} (expires {new Date(request.expires_at).toLocaleString()})
-                </option>)}
-            </select>
-            <input aria-label="Device approval code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={approvalCode} onChange={(event) => setApprovalCode(event.target.value)} required />
-            <button type="submit" disabled={cloudBusy}>Approve</button>
-        </form>
-        {cloudError && <p role="alert">{cloudError}</p>}
-        {cloudMessage && <p role="status">{cloudMessage}</p>}
+        <nav className="settings-tabs" aria-label="Settings sections">
+            {tabs.map(name => <button type="button" key={name} aria-current={tab === name ? "page" : undefined}
+                onClick={() => {
+                    setTab(name);
+                    setCloudError("");
+                    setCloudMessage("");
+                }}>{name}</button>)}
+        </nav>
+        <div className="settings-panel">
+            {tab === "Account" && <form onSubmit={handleSignup}>
+                <h2>Create a cloud account</h2>
+                <label>Username
+                    <input value={username} onChange={(event) => setUsername(event.target.value)} required />
+                </label>
+                <label>Email
+                    <input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+                </label>
+                <label>Local password
+                    <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+                </label>
+                <button type="submit" disabled={cloudBusy}>Sign up</button>
+                <button type="button" disabled={cloudBusy} onClick={finishSignup}>Finish signup after email verification</button>
+                <button type="button" disabled={cloudBusy} onClick={enrollExistingAccount}>Enable login for an existing account</button>
+            </form>}
+            {tab === "Devices" && <form onSubmit={handleApproval}>
+                <h2>Approve a device</h2>
+                <button type="button" disabled={cloudBusy} onClick={loadRequests}>Load requests</button>
+                <label>Device request
+                    <select value={requestId} onChange={(event) => setRequestId(event.target.value)} required>
+                        <option value="">Select a device</option>
+                        {requests.map(request => <option key={request.request_id} value={request.request_id}>
+                            {request.device_id} (expires {new Date(request.expires_at).toLocaleString()})
+                        </option>)}
+                    </select>
+                </label>
+                <label>6-digit approval code
+                    <input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={approvalCode} onChange={(event) => setApprovalCode(event.target.value)} required />
+                </label>
+                <button type="submit" disabled={cloudBusy}>Approve</button>
+            </form>}
+            {tab === "Backups" && <BackupSettings />}
+            {tab === "Preferences" && <PreferenceSettings />}
+            {tab === "Subscription" && <div>
+                <h2>Subscription</h2>
+                <Button label={"purchase cloudSync"} onClick={handleStartCheckout}></Button>
+                <Button label={"purchase SyncCollabroate"} onClick={handleStartCheckoutSyncCollab}></Button>
+            </div>}
+            {cloudError && <p role="alert">{cloudError}</p>}
+            {cloudMessage && <p role="status">{cloudMessage}</p>}
+        </div>
     </div>
 };
 

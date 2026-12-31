@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import type {BackupScheduleMessage, Message} from 'src/models/messages';
 import type {BackupSchedule, BackupStatus} from 'src/libs/handlers/backup';
 
@@ -37,6 +37,10 @@ const BackupSettings: React.FC = () => {
         }
     };
 
+    useEffect(() => {
+        send({kind: "backupstatus"}, "");
+    }, []);
+
     const save = (event: React.FormEvent) => {
         event.preventDefault();
         if (!schedule) return;
@@ -48,12 +52,14 @@ const BackupSettings: React.FC = () => {
         <button type="button" disabled={busy} onClick={() => send({kind: "backupnow"}, "Backup complete.")}>Back up now</button>
         <button type="button" disabled={busy} onClick={() => send({kind: "backupstatus"}, "")}>Load schedule</button>
         {schedule && <>
-            <select aria-label="Automatic backup" value={schedule.behaviour}
-                onChange={(event) => setSchedule({...schedule, behaviour: event.target.value as BackupSchedule['behaviour']})}>
-                <option value="timer">On a timer</option>
-                <option value="count">After a number of commits</option>
-                <option value="off">Off</option>
-            </select>
+            <label>Automatic backup
+                <select value={schedule.behaviour}
+                    onChange={(event) => setSchedule({...schedule, behaviour: event.target.value as BackupSchedule['behaviour']})}>
+                    <option value="timer">On a timer</option>
+                    <option value="count">After a number of commits</option>
+                    <option value="off">Off</option>
+                </select>
+            </label>
             {schedule.behaviour === "timer" && <label>Minutes between backups
                 <input type="number" min={1} step="any" required value={schedule.intervalMs ? schedule.intervalMs / 60000 : ""}
                     onChange={(event) => setSchedule({...schedule, intervalMs: Math.round(Number(event.target.value) * 60000)})} />
