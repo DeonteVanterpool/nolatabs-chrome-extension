@@ -59,6 +59,11 @@ export async function deleteRepository(repoId: string) {
     return deleted;
 }
 
+export async function exportState(): Promise<State[]> {
+    await dbReady;
+    return await db.state.toArray();
+}
+
 /** Get hook for the current LocalState */
 export function getHook() {
     return db.state.hook;
