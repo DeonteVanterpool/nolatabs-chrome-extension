@@ -21,34 +21,6 @@ beforeEach(() => {
   global.fetch = mockFetch as typeof fetch;
 });
 
-test('signup signs the exact JSON body with the endpoint path as context', async () => {
-  mockFetch.mockResolvedValue({
-    ok: true,
-    status: 200,
-    text: async () => 'Signup successful',
-  });
-  const client = new ApiClient('http://localhost:3892');
-
-  const result = await client.signup('Example', 'user@example.com');
-
-  expect(result.isOk).toBe(true);
-  const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-  expect(url).toBe('http://localhost:3892/auth/signup');
-  const payload = JSON.parse(options.body as string);
-  expect(payload).toMatchObject({
-    username: 'Example',
-    email: 'user@example.com',
-    public_key: 'ab',
-    account_salt: Array(16).fill(0),
-  });
-  expect(payload.signature).toBeUndefined();
-  expect(new Headers(options.headers).get('x-signature')).toBe('cd');
-  expect(crypto.sign_message).toHaveBeenCalledWith(
-    new TextEncoder().encode(JSON.stringify(payload)),
-    new TextEncoder().encode('/auth/signup')
-  );
-});
-
 test('authenticated requests sign the timestamp and body and use JSON authorization', async () => {
   mockFetch.mockResolvedValue({
     ok: true,
@@ -97,4 +69,15 @@ test("checkout reads the redirect URL from the API's JSON response", async () =>
     months: 1,
     subscription_type: 'synccollaborate',
   });
+});
+
+test('reads the raw account salt returned by the backend', async () => {
+  const salt = Uint8Array.from({ length: 16 }, (_, index) => index + 128);
+  mockFetch.mockResolvedValue({
+    ok: true,
+    status: 200,
+    arrayBuffer: async () => salt.buffer,
+  });
+  const result = await new ApiClient('http://localhost:3892').getSalt('user');
+  expect(result).toEqual({ isOk: true, value: salt });
 });

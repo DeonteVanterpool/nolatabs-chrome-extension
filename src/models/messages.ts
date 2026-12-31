@@ -1,4 +1,4 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage;
 
 export interface Command {
     kind: "command",
@@ -10,6 +10,7 @@ export interface WelcomeMessage {
     kind: "welcome",
     devMode: boolean,
     password: string,
+    cloud?: boolean,
 };
 
 export interface RenderMermaidMessage {
@@ -19,13 +20,46 @@ export interface RenderMermaidMessage {
 export interface CloudLoginMessage {
     kind: "cloudlogin",
     email: string,
-    passwordHash: string,
+    password: string,
 };
 
 export interface CloudSignupMessage {
     kind: "cloudsignup",
     username: string,
     email: string,
+    password: string,
+};
+
+export interface CloudSignupCheckMessage {
+    kind: "cloudsignupcheck",
+    password: string,
+};
+
+export interface CloudLoginCheckMessage {
+    kind: "cloudlogincheck",
+};
+
+export interface CloudLoginCancelMessage {
+    kind: "cloudlogincancel",
+};
+
+export interface CloudRecoveryMessage {
+    kind: "cloudrecovery",
+};
+
+export interface CloudApproveMessage {
+    kind: "cloudapprove",
+    requestId: string,
+    code: string,
+};
+
+export interface CloudRequestsMessage {
+    kind: "cloudrequests",
+};
+
+export interface CloudEnrollMessage {
+    kind: "cloudenroll",
+    password: string,
 };
 
 export interface LocalLoginMessage {

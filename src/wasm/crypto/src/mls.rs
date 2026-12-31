@@ -14,7 +14,8 @@
 //! likely panic on multithreaded code
 
 use crate::mls_helpers;
-use ml_dsa::{ExpandedSigningKey, MlDsa87, Seed};
+use aes_gcm::{Nonce, aead::Aead};
+use ml_dsa::{ExpandedSigningKey, Keypair, MlDsa87, Seed, SigningKey};
 use openmls::key_packages::KeyPackage as OpenMlsKeyPackage;
 use openmls::prelude::tls_codec::Serialize as SerializeOpenMLS;
 use openmls::prelude::*;
@@ -26,6 +27,7 @@ use std::cell::RefCell;
 use std::ops::Deref;
 use zeroize::Zeroize;
 use zeroize::ZeroizeOnDrop;
+use zeroize::Zeroizing;
 
 use wasm_bindgen::prelude::*;
 
@@ -70,22 +72,61 @@ pub fn load_storage(
     public_key: &[u8],
     identity: &[u8],
 ) -> Result<(), JsError> {
-    default_provider()?;
-    let credential = BasicCredential::new(identity.to_vec());
-    let packet = crate::aes_decrypt(storage.to_vec(), &nonce);
-    let storage_decrypted = unsafe { std::slice::from_raw_parts(packet.1, packet.0 as usize) };
-    {
-        PROVIDER.with(|p| {
-            let p_ref = p.borrow();
-            let provider = p_ref.as_ref().ok_or(mls_helpers::MlsError::NoProvider)?;
-            let mut w = provider.storage().values.write()?;
-            *w = oxicode::decode_value(storage_decrypted)?;
-            Ok::<(), JsError>(())
-        })?;
-        crate::free_packet(packet);
-    }
+    restore_storage(storage, nonce, public_key, identity).map_err(JsError::from)
+}
 
-    read_keypair(public_key, credential)?;
+fn restore_storage(
+    storage: &[u8],
+    nonce: &[u8],
+    public_key: &[u8],
+    identity: &[u8],
+) -> Result<(), mls_helpers::MlsError> {
+    let nonce = Nonce::try_from(nonce).map_err(|_| {
+        mls_helpers::MlsError::DeserializationError("Invalid MLS storage nonce".into())
+    })?;
+    let cipher = unsafe {
+        crate::AES_CIPHER
+            .as_ref()
+            .ok_or_else(|| mls_helpers::MlsError::Unknown("Master key is not available".into()))?
+    };
+    let plaintext = Zeroizing::new(cipher.decrypt(&nonce, storage).map_err(|_| {
+        mls_helpers::MlsError::DeserializationError("Could not decrypt MLS storage".into())
+    })?);
+    let provider = OpenMlsRustCrypto::default();
+    {
+        let mut values = provider
+            .storage()
+            .values
+            .write()
+            .map_err(|_| mls_helpers::MlsError::Unknown("MLS storage is unavailable".into()))?;
+        *values = oxicode::decode_value(&plaintext).map_err(|_| {
+            mls_helpers::MlsError::DeserializationError("Invalid MLS storage".into())
+        })?;
+    }
+    let skp = SignatureKeyPair::read(
+        provider.storage(),
+        public_key,
+        CIPHERSUITE.signature_algorithm(),
+    );
+    let Some(skp) = skp else {
+        let mut values = provider
+            .storage()
+            .values
+            .write()
+            .map_err(|_| mls_helpers::MlsError::Unknown("MLS storage is unavailable".into()))?;
+        for (mut key, mut value) in values.drain() {
+            key.zeroize();
+            value.zeroize();
+        }
+        return Err(mls_helpers::MlsError::NoSkp);
+    };
+    let cwk = CredentialWithKey {
+        credential: BasicCredential::new(identity.to_vec()).into(),
+        signature_key: public_key.into(),
+    };
+    clear_mls()?;
+    PROVIDER.with(|p| *p.borrow_mut() = Some(provider));
+    CREDENTIALS.with(|c| *c.borrow_mut() = Some(Credentials { skp, cwk }));
     Ok(())
 }
 
@@ -106,6 +147,94 @@ pub fn init(identity: &[u8]) -> Result<Vec<u8>, JsError> {
     })?;
     read_keypair(&public_key, credential)?;
     Ok(public_key)
+}
+
+fn derive_device_key(
+    password: &[u8],
+    account_salt: &[u8; 16],
+    device_salt: &[u8; 16],
+) -> Result<SignatureKeyPair, argon2::Error> {
+    let mut salt = Vec::from(b"granolatabs-device-signing-v1".as_slice());
+    salt.extend_from_slice(account_salt);
+    salt.extend_from_slice(device_salt);
+    let mut seed_bytes = Zeroizing::new([0u8; 32]);
+    let params = argon2::Params::new(19 * 1024, 2, 1, Some(seed_bytes.len()))?;
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(password, &salt, seed_bytes.as_mut())?;
+    let seed: &Seed = seed_bytes
+        .as_slice()
+        .try_into()
+        .expect("seed has the required length");
+    let key = SigningKey::<MlDsa87>::from_seed(seed);
+    Ok(SignatureKeyPair::from_raw(
+        CIPHERSUITE.signature_algorithm(),
+        seed_bytes.to_vec(),
+        key.verifying_key().encode().to_vec(),
+    ))
+}
+
+#[wasm_bindgen]
+pub struct CloudDevice {
+    keypair: SignatureKeyPair,
+}
+
+#[wasm_bindgen]
+impl CloudDevice {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        password: Vec<u8>,
+        account_salt: &[u8],
+        device_salt: &[u8],
+    ) -> Result<CloudDevice, JsError> {
+        let password = Zeroizing::new(password);
+        if password.is_empty() {
+            return Err(JsError::new("Password must not be empty"));
+        }
+        let account_salt: &[u8; 16] = account_salt
+            .try_into()
+            .map_err(|_| JsError::new("Account salt must be 16 bytes"))?;
+        let device_salt: &[u8; 16] = device_salt
+            .try_into()
+            .map_err(|_| JsError::new("Device salt must be 16 bytes"))?;
+        let keypair = derive_device_key(&password, account_salt, device_salt)
+            .map_err(|e| JsError::new(&format!("Could not derive device key: {e}")))?;
+        Ok(Self { keypair })
+    }
+
+    pub fn public_key(&self) -> Vec<u8> {
+        self.keypair.public().to_vec()
+    }
+
+    pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, JsError> {
+        sign_keypair_with_context(&self.keypair, message, context)
+    }
+
+    pub fn activate(&self, identity: &[u8]) -> Result<(), JsError> {
+        let public_key = self.keypair.public();
+        let current = CREDENTIALS.with(|c| {
+            c.borrow()
+                .as_ref()
+                .map(|existing| existing.skp.public() == public_key)
+        });
+        if let Some(matches) = current {
+            return if matches {
+                Ok(())
+            } else {
+                Err(JsError::new("A different MLS credential is already active"))
+            };
+        }
+        if PROVIDER.with(|p| p.borrow().is_none()) {
+            default_provider()?;
+        }
+        PROVIDER.with(|p| {
+            let p_ref = p.borrow();
+            let provider = p_ref.as_ref().ok_or(mls_helpers::MlsError::NoProvider)?;
+            self.keypair.store(provider.storage())?;
+            Ok::<(), JsError>(())
+        })?;
+        read_keypair(public_key, BasicCredential::new(identity.to_vec()))?;
+        Ok(())
+    }
 }
 
 /// returns the key package
@@ -163,6 +292,41 @@ pub fn get_public_key() -> Result<Vec<u8>, JsError> {
         let c_ref = c.borrow();
         let credentials = c_ref.as_ref().ok_or(mls_helpers::MlsError::NoCredentials)?;
         Ok(credentials.skp.public().to_vec())
+    })
+}
+
+#[wasm_bindgen]
+pub fn mls_initialized() -> bool {
+    CREDENTIALS.with(|c| c.borrow().is_some())
+}
+
+#[wasm_bindgen]
+pub fn get_mls_identity() -> Result<Vec<u8>, JsError> {
+    CREDENTIALS.with(|c| {
+        let c_ref = c.borrow();
+        let credentials = c_ref.as_ref().ok_or(mls_helpers::MlsError::NoCredentials)?;
+        let credential = BasicCredential::try_from(credentials.cwk.credential.clone())
+            .map_err(|_| JsError::new("Unsupported MLS credential"))?;
+        Ok(credential.identity().to_vec())
+    })
+}
+
+pub(crate) fn clear_mls() -> Result<(), mls_helpers::MlsError> {
+    CREDENTIALS.with(|c| *c.borrow_mut() = None);
+    PROVIDER.with(|p| {
+        let mut provider = p.borrow_mut();
+        if let Some(active) = provider.as_ref() {
+            let mut values =
+                active.storage().values.write().map_err(|_| {
+                    mls_helpers::MlsError::Unknown("MLS storage is unavailable".into())
+                })?;
+            for (mut key, mut value) in values.drain() {
+                key.zeroize();
+                value.zeroize();
+            }
+        }
+        *provider = None;
+        Ok(())
     })
 }
 
@@ -226,9 +390,134 @@ pub fn sign_with_context(message: &[u8], context: &[u8]) -> Result<Vec<u8>, JsEr
 #[cfg(test)]
 mod signing_tests {
     use super::*;
-    use ml_dsa::{
-        EncodedSignature, EncodedVerifyingKey, Keypair, Signature, SigningKey, VerifyingKey,
-    };
+    use fips204::traits::{SerDes, Verifier};
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Signature, VerifyingKey};
+
+    static MASTER_KEY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn device_key_is_reproducible_and_device_specific() {
+        let account_salt = [1; 16];
+        let first = derive_device_key(b"test password", &account_salt, &[2; 16]).unwrap();
+        let restored = derive_device_key(b"test password", &account_salt, &[2; 16]).unwrap();
+        let other_device = derive_device_key(b"test password", &account_salt, &[3; 16]).unwrap();
+        let other_account = derive_device_key(b"test password", &[4; 16], &[2; 16]).unwrap();
+        let wrong_password = derive_device_key(b"wrong password", &account_salt, &[2; 16]).unwrap();
+
+        assert_eq!(first.public(), restored.public());
+        assert_ne!(first.public(), other_device.public());
+        assert_ne!(first.public(), other_account.public());
+        assert_ne!(first.public(), wrong_password.public());
+
+        let mut salt = Vec::from(b"granolatabs-device-signing-v1".as_slice());
+        salt.extend_from_slice(&account_salt);
+        salt.extend_from_slice(&[2; 16]);
+        let mut previous_seed = Zeroizing::new([0u8; 32]);
+        argon2::Argon2::default()
+            .hash_password_into(b"test password", &salt, previous_seed.as_mut())
+            .unwrap();
+        let previous_key =
+            SigningKey::<MlDsa87>::from_seed(previous_seed.as_slice().try_into().unwrap());
+        assert_eq!(
+            first.public(),
+            previous_key.verifying_key().encode().as_slice()
+        );
+    }
+
+    #[test]
+    fn candidate_device_signs_without_replacing_active_credentials() {
+        let active = init(b"existing identity").unwrap();
+        let group = create_group().unwrap();
+        let candidate = CloudDevice::new(b"test password".to_vec(), &[1; 16], &[2; 16]).unwrap();
+        let signature = candidate.sign(b"request", b"/auth/login").unwrap();
+        let public = candidate.public_key();
+        let encoded_key: &EncodedVerifyingKey<MlDsa87> = public.as_slice().try_into().unwrap();
+        let encoded_signature: &EncodedSignature<MlDsa87> =
+            signature.as_slice().try_into().unwrap();
+        let signature = Signature::<MlDsa87>::decode(encoded_signature).unwrap();
+        assert!(
+            VerifyingKey::<MlDsa87>::decode(encoded_key).verify_with_context(
+                b"request",
+                b"/auth/login",
+                &signature
+            )
+        );
+        let server_key =
+            fips204::ml_dsa_87::PublicKey::try_from_bytes(public.as_slice().try_into().unwrap())
+                .unwrap();
+        let server_signature = signature.encode();
+        assert!(server_key.verify(
+            b"request",
+            server_signature.as_slice().try_into().unwrap(),
+            b"/auth/login",
+        ));
+        assert_eq!(get_public_key().unwrap(), active);
+        let group = mls_helpers::group_id_from_bytes(&group).unwrap();
+        assert!(get_group(&group).unwrap().is_some());
+    }
+
+    #[test]
+    fn reactivating_same_device_preserves_mls_state() {
+        let candidate = CloudDevice::new(b"test password".to_vec(), &[4; 16], &[5; 16]).unwrap();
+        candidate.activate(b"identity").unwrap();
+        let group = create_group().unwrap();
+        candidate.activate(b"another identity").unwrap();
+        assert_eq!(get_mls_identity().unwrap(), b"identity");
+        let group = mls_helpers::group_id_from_bytes(&group).unwrap();
+        assert!(get_group(&group).unwrap().is_some());
+        clear_mls().unwrap();
+    }
+
+    #[test]
+    fn clearing_mls_drops_credentials_and_provider() {
+        init(b"existing identity").unwrap();
+        assert_eq!(get_mls_identity().unwrap(), b"existing identity");
+        clear_mls().unwrap();
+        assert!(!mls_initialized());
+        assert!(PROVIDER.with(|p| p.borrow().is_none()));
+    }
+
+    #[test]
+    fn encrypted_storage_restores_mls_after_logout() {
+        let _lock = MASTER_KEY_TEST_LOCK.lock().unwrap();
+        let master_key = vec![7; 32];
+        let nonce = [8; 12];
+        crate::set_master_key(master_key.clone());
+        crate::argon2_set_password(b"test password".to_vec(), vec![3; 16]);
+        let public_key = init(b"existing identity").unwrap();
+        let group = create_group().unwrap();
+        let encrypted = get_storage(&nonce).unwrap();
+        crate::log_out().unwrap();
+        assert!(!crate::logged_in());
+        assert!(!mls_initialized());
+        assert!(
+            unsafe { crate::MASTER_KEY_BUF }
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert!(unsafe { crate::KEK_BUF }.iter().all(|byte| *byte == 0));
+        crate::set_master_key(master_key);
+        load_storage(&encrypted, &nonce, &public_key, b"existing identity").unwrap();
+        let group = mls_helpers::group_id_from_bytes(&group).unwrap();
+        assert!(get_group(&group).unwrap().is_some());
+        crate::log_out().unwrap();
+    }
+
+    #[test]
+    fn invalid_storage_does_not_replace_active_mls_state() {
+        let _lock = MASTER_KEY_TEST_LOCK.lock().unwrap();
+        crate::set_master_key(vec![7; 32]);
+        let public_key = init(b"existing identity").unwrap();
+        let group = create_group().unwrap();
+        let nonce = [8; 12];
+        let mut encrypted = get_storage(&nonce).unwrap();
+        encrypted[0] ^= 1;
+        assert!(restore_storage(&encrypted, &nonce, &public_key, b"existing identity").is_err());
+        assert_eq!(get_public_key().unwrap(), public_key);
+        let group = mls_helpers::group_id_from_bytes(&group).unwrap();
+        assert!(get_group(&group).unwrap().is_some());
+        crate::log_out().unwrap();
+    }
 
     #[test]
     fn signs_with_the_requested_context() {

@@ -16,8 +16,13 @@ interface Props {
 
 const CreatePasswordStep: React.FC<Props> = ({select, setform, form}) => {
     const [password, setPassword] = useState<string>("");
+    const [error, setError] = useState("");
 
     const handleSubmit = async () => {
+        if (!password) {
+            setError("Enter a password.");
+            return;
+        }
         form.password = password;
         setform(form);
         select("commandStyle");
@@ -30,13 +35,14 @@ const CreatePasswordStep: React.FC<Props> = ({select, setform, form}) => {
             <p>
                 Your data is encrypted with a password, before it's stored on your device or in the cloud. I don't want your data. I just want to ensure you are the only one who can ever see it. To get started, please create your password.
             </p>
-            <form>
+            <form onSubmit={(event) => {event.preventDefault(); void handleSubmit();}}>
                 <div className="password-input">
                     <Textbox variant="password" placeholder="Password..." onChange={(e) => {setPassword(e.target.value);}} onSubmit={handleSubmit} />
                 </div>
                 <div className="continue-button">
-                    <Button onClick={handleSubmit} label="Continue" />
+                    <Button type="button" onClick={handleSubmit} label="Continue" />
                 </div>
+                {error && <p role="alert">{error}</p>}
             </form>
             <div className="back-button">
                 <Button onClick={() => select("welcome")} variant="borderless" icon={<BackIcon />} label="Back" />

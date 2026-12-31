@@ -1,4 +1,5 @@
-import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init} from 'src/wasm/crypto/pkg/crypto.js';
+import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init, get_storage, load_storage, mls_initialized, get_mls_identity, CloudDevice} from 'src/wasm/crypto/pkg/crypto.js';
+import type {CloudCredentials, MlsSnapshot} from '../db/storage';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -36,18 +37,11 @@ export async function sha2Verify(data: Uint8Array<ArrayBuffer>, hash: Uint8Array
  * Takes in password and salt. Returns a verification key, which can be used with passwordVerify
  * */
 export async function argon2HashMasterKey(password: Uint8Array, salt: Uint8Array): Promise<Uint8Array> {
-    const verification = argon2_set_password(password, salt);
-    console.log("password: ", password)
-    console.log("salt: ", salt)
-    console.log("verification: ", verification)
-    return verification;
+    return argon2_set_password(password, salt);
 }
 
 export async function setMasterKey(masterkey: Uint8Array): Promise<void> {
-    const verification = set_master_key(masterkey);
-    console.log("masterkey: ", masterkey)
-    console.log("verification: ", verification)
-    console.log("sent message");
+    set_master_key(masterkey);
 }
 
 export function uuid(): string {
@@ -55,20 +49,52 @@ export function uuid(): string {
 }
 
 export async function isLoggedIn() {
-    console.log("isloggedin")
-    console.log(logged_in())
-    await chrome.storage.session.set({"masterKey": "set"})
     return logged_in();
 }
 
 export async function logOut() {
-    console.log("logged out");
-    console.log(isLoggedIn());
     return log_out();
 }
 
+export function hasMlsCredentials(): boolean {
+    return mls_initialized();
+}
+
+export function captureMlsSnapshot(): MlsSnapshot | undefined {
+    if (!mls_initialized()) return undefined;
+    const nonce = generateSalt(12);
+    return {
+        ciphertext: get_storage(nonce),
+        nonce,
+        publicKey: get_public_key(),
+        identity: get_mls_identity(),
+    };
+}
+
+export function restoreMlsSnapshot(snapshot: MlsSnapshot): void {
+    load_storage(snapshot.ciphertext, snapshot.nonce, snapshot.publicKey, snapshot.identity);
+}
+
+export function restoreCloudDevice(password: Uint8Array, credentials: CloudCredentials, snapshot?: MlsSnapshot): void {
+    const device = new CloudDevice(password, credentials.accountSalt, credentials.deviceSalt);
+    try {
+        const key = device.public_key();
+        if (key.length !== credentials.publicKey.length || !key.every((value, i) => value === credentials.publicKey[i])) {
+            throw new Error("Cloud device credentials do not match this password");
+        }
+        if (!snapshot) {
+            throw new Error("Saved MLS state is missing; cloud recovery is required");
+        }
+        if (key.length !== snapshot.publicKey.length || !key.every((value, i) => value === snapshot.publicKey[i])) {
+            throw new Error("Saved MLS state belongs to a different device");
+        }
+        restoreMlsSnapshot(snapshot);
+    } finally {
+        device.free();
+    }
+}
+
 export async function passwordVerify(password: Uint8Array, against: Uint8Array, salt: Uint8Array): Promise<boolean> {
-    console.log("password: ", password, "against: ", against, "salt: ", salt)
     return argon2_verify_password(password, against, salt);
 }
 
