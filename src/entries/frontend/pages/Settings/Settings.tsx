@@ -5,6 +5,7 @@ import Button from '../../components/Button/Button';
 import {start_checkout} from 'src/libs/api/client';
 import BackupSettings from './BackupSettings';
 import PreferenceSettings from './PreferenceSettings';
+import DeviceSettings from './DeviceSettings';
 import {CloudApproveMessage, CloudEnrollMessage, CloudRequestsMessage, CloudSignupCheckMessage, CloudSignupMessage} from 'src/models/messages';
 import type {DeviceRequest} from 'src/libs/api/cloud';
 
@@ -12,7 +13,7 @@ interface Props {
     handleSave: (arg0: UserSettings) => void | Promise<void>;
 }
 
-const tabs = ["Account", "Devices", "Backups", "Preferences", "Subscription"] as const;
+const tabs = ["Account", "Devices", "Backups", "Preferences", "This device", "Subscription"] as const;
 
 const Settings: React.FC<Props> = ({handleSave}: Props) => {
     const [tab, setTab] = useState<typeof tabs[number]>("Account");
@@ -209,6 +210,7 @@ const Settings: React.FC<Props> = ({handleSave}: Props) => {
             </form>}
             {tab === "Backups" && <BackupSettings />}
             {tab === "Preferences" && <PreferenceSettings />}
+            {tab === "This device" && <DeviceSettings />}
             {tab === "Subscription" && <div>
                 <h2>Subscription</h2>
                 <Button label={"purchase cloudSync"} onClick={handleStartCheckout}></Button>
