@@ -5,7 +5,7 @@ import * as user from 'src/models/user';
 import {Repository} from 'src/models/git';
 import Result, {err, ok} from 'true-myth/result';
 import {Unit} from 'true-myth';
-import {migrateLegacyDatabase} from 'src/libs/db/migrate_legacy_database';
+import {migrateLegacyDatabase, MigrationDecision} from 'src/libs/db/migrate_legacy_database';
 
 interface UserInfo {
     username: string,
@@ -129,11 +129,22 @@ export default class LocalDB extends Dexie {
             deletions: '++,commitId, index',
             tabs: '++id, url, title, pinned'
         });
+        this.version(2).stores({_migrations: '&name'});
     }
 }
 
 const db = new LocalDB()
-const dbReady = migrateLegacyDatabase(db, 'NolaTabsStorage');
+let dbReady = migrateLegacyDatabase(db, 'NolaTabsStorage');
+void dbReady.catch(() => {});
+
+export function storageMigrationReady(): Promise<void> {
+    return dbReady;
+}
+
+export async function resolveStorageMigration(decision: MigrationDecision): Promise<void> {
+    dbReady = migrateLegacyDatabase(db, 'NolaTabsStorage', decision);
+    await dbReady;
+}
 
 // repos ON DELETE, CASCADE to commits
 db.repos.hook("deleting", function (repoId, _obj, transaction) {

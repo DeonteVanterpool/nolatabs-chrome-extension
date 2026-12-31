@@ -1,7 +1,7 @@
 import {Dexie, EntityTable} from 'dexie';
 import {Result} from 'true-myth';
 import {err, ok} from 'true-myth/result';
-import {migrateLegacyDatabase} from 'src/libs/db/migrate_legacy_database';
+import {migrateLegacyDatabase, MigrationDecision} from 'src/libs/db/migrate_legacy_database';
 Dexie.debug = true;
 
 interface State {
@@ -19,11 +19,22 @@ export default class LocalState extends Dexie {
         this.version(1).stores({
             state: 'windowId, sessionId, &repoId, &branchId', // one repo per session
         });
+        this.version(2).stores({_migrations: '&name'});
     }
 }
 
 const db = new LocalState()
-const dbReady = migrateLegacyDatabase(db, 'NolaTabsState');
+let dbReady = migrateLegacyDatabase(db, 'NolaTabsState');
+void dbReady.catch(() => {});
+
+export function stateMigrationReady(): Promise<void> {
+    return dbReady;
+}
+
+export async function resolveStateMigration(decision: MigrationDecision): Promise<void> {
+    dbReady = migrateLegacyDatabase(db, 'NolaTabsState', decision);
+    await dbReady;
+}
 
 export async function fetchCurrentlyOpenedBranchForRepo(repoId: string): Promise<Result<string, string>> {
     await dbReady;

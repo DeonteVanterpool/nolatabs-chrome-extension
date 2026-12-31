@@ -1,21 +1,31 @@
 import Dexie from 'dexie';
 
-export async function migrateLegacyDatabase(target: Dexie, legacyName: string): Promise<void> {
+export class MigrationConflict extends Error {
+    constructor(public readonly legacyName: string, public readonly targetName: string) {
+        super(`Both ${legacyName} and ${targetName} contain data.`);
+    }
+}
+
+export type MigrationDecision = 'keep-current' | 'use-legacy';
+
+export async function migrateLegacyDatabase(target: Dexie, legacyName: string, decision?: MigrationDecision): Promise<void> {
+    if (await target.table('_migrations').get(legacyName)) return;
     if (!await Dexie.exists(legacyName)) {
         return;
     }
 
     const schema: Record<string, string> = {};
-    for (const table of target.tables) {
+    const dataTables = target.tables.filter(table => table.name !== '_migrations');
+    for (const table of dataTables) {
         schema[table.name] = [table.schema.primKey.src, ...table.schema.indexes.map((index) => index.src)].join(',');
     }
     const legacy = new Dexie(legacyName);
-    legacy.version(target.verno).stores(schema);
+    legacy.version(1).stores(schema);
 
     try {
         await legacy.open();
         const rowsByTable = new Map<string, Record<string, unknown>[]>();
-        for (const table of target.tables) {
+        for (const table of dataTables) {
             rowsByTable.set(table.name, await legacy.table(table.name).toArray());
         }
 
@@ -24,17 +34,21 @@ export async function migrateLegacyDatabase(target: Dexie, legacyName: string): 
         }
 
         await target.transaction('rw', target.tables, async () => {
-            const targetHasData = (await Promise.all(target.tables.map((table) => table.count())))
+            const migrations = target.table('_migrations');
+            if (await migrations.get(legacyName)) return;
+            const targetHasData = (await Promise.all(dataTables.map((table) => table.count())))
                 .some((count) => count > 0);
-            if (targetHasData) {
-                throw new Error(
-                    `Cannot migrate legacy database ${legacyName}: the new database ${target.name} already contains data.`,
-                );
+            if (targetHasData && !decision) {
+                throw new MigrationConflict(legacyName, target.name);
             }
 
-            for (const table of target.tables) {
-                await table.bulkPut(rowsByTable.get(table.name) ?? []);
+            if (decision !== 'keep-current') {
+                for (const table of dataTables) {
+                    await table.clear();
+                    await table.bulkPut(rowsByTable.get(table.name) ?? []);
+                }
             }
+            await migrations.put({name: legacyName});
         });
     } finally {
         legacy.close();

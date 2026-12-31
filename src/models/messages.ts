@@ -1,4 +1,14 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage;
+
+export interface MigrationStatusMessage {
+    kind: "migrationstatus";
+}
+
+export interface ResolveMigrationMessage {
+    kind: "resolvemigration";
+    database: "storage" | "state";
+    decision: "keep-current" | "use-legacy";
+}
 
 export interface PreferencesGetMessage {
     kind: "preferencesget",
