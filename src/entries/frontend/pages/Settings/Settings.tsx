@@ -3,6 +3,7 @@ import './Settings.css';
 import {UserSettings} from 'src/models/user';
 import Button from '../../components/Button/Button';
 import {start_checkout} from 'src/libs/api/client';
+import BackupSettings from './BackupSettings';
 import {CloudApproveMessage, CloudEnrollMessage, CloudRequestsMessage, CloudSignupCheckMessage, CloudSignupMessage} from 'src/models/messages';
 import type {DeviceRequest} from 'src/libs/api/cloud';
 
@@ -164,6 +165,7 @@ const Settings: React.FC<Props> = ({handleSave}: Props) => {
     return <div className="settings">
         <Button label={"purchase cloudSync"} onClick={handleStartCheckout}></Button>
         <Button label={"purchase SyncCollabroate"} onClick={handleStartCheckoutSyncCollab}></Button>
+        <BackupSettings />
         <form onSubmit={handleSignup}>
             <h2>Create a cloud account</h2>
             <input aria-label="Username" value={username} onChange={(event) => setUsername(event.target.value)} required />

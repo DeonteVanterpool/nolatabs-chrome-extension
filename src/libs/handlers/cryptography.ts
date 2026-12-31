@@ -1,4 +1,4 @@
-import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init, get_storage, load_storage, mls_initialized, get_mls_identity, CloudDevice} from 'src/wasm/crypto/pkg/crypto.js';
+import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init, get_storage, load_storage, mls_initialized, get_mls_identity, CloudDevice, set_backup_key, has_backup_key, encrypt_backup} from 'src/wasm/crypto/pkg/crypto.js';
 import type {CloudCredentials, MlsSnapshot} from '../db/storage';
 
 const decoder = new TextDecoder();
@@ -54,6 +54,18 @@ export async function isLoggedIn() {
 
 export async function logOut() {
     return log_out();
+}
+
+export function setBackupKey(password: Uint8Array, accountSalt: Uint8Array): void {
+    set_backup_key(password, accountSalt);
+}
+
+export function hasBackupKey(): boolean {
+    return has_backup_key();
+}
+
+export function encryptBackup(data: Uint8Array): Uint8Array {
+    return encrypt_backup(data);
 }
 
 export function hasMlsCredentials(): boolean {

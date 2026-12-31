@@ -178,6 +178,19 @@ export const readCommits = async (repoId: string) => {
     });
 };
 
+/** Every table, read in one transaction so the copy is consistent. */
+export const exportStorage = async (): Promise<Record<string, unknown[]>> => {
+    await dbReady;
+    return await db.transaction('r', db.tables, async () => Object.fromEntries(
+        await Promise.all(db.tables.map(async (table) => [table.name, await table.toArray()]))
+    ));
+};
+
+export const countCommitsSince = async (timestamp: number): Promise<number> => {
+    await dbReady;
+    return await db.commits.where("timestamp").above(timestamp).count();
+};
+
 export const readBranchTip = async (branchId: string): Promise<Result<string | null, string>> => {
     await dbReady;
     const branch = await db.branches.get(branchId);

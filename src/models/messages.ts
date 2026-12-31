@@ -1,4 +1,19 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage;
+
+export interface BackupNowMessage {
+    kind: "backupnow",
+};
+
+export interface BackupStatusMessage {
+    kind: "backupstatus",
+};
+
+export interface BackupScheduleMessage {
+    kind: "backupschedule",
+    behaviour: "timer" | "count" | "off",
+    intervalMs: number,
+    commitCount: number,
+};
 
 export interface Command {
     kind: "command",

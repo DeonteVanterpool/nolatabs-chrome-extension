@@ -7,6 +7,7 @@ import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPending
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
+import {backupNow, getBackupStatus, runScheduledBackup, saveBackupSchedule} from "src/libs/handlers/backup";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
@@ -21,6 +22,16 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 watchDuplicateTabs();
+
+setInterval(() => {
+    runScheduledBackup().catch((error) => console.error("Automatic backup failed", cloud.errorMessage(error)));
+}, 30e3);
+
+/** The password is only available while unlocking, so the backup key is derived then. */
+async function unlockBackups(password: Uint8Array): Promise<void> {
+    const credentials = await getCloudCredentials();
+    if (credentials) crypto.setBackupKey(password, credentials.accountSalt);
+}
 
 chrome.windows.onCreated.addListener(async (window) => {
     if (window.type === "normal") { // don't open the page if the new window is a popup
@@ -149,6 +160,7 @@ const router = async (message: Message) => {
                         message.cloud ? pendingCloudLogin?.credentials : undefined,
                     );
                     if (message.cloud) clearPendingCloudLogin();
+                    await unlockBackups(newPassword);
                 } finally {
                     newPassword.fill(0);
                 }
@@ -179,6 +191,7 @@ const router = async (message: Message) => {
                         } else if (snapshot) {
                             crypto.restoreMlsSnapshot(snapshot);
                         }
+                        await unlockBackups(passwordBytes);
                     } catch (error) {
                         await crypto.logOut();
                         throw error;
@@ -256,6 +269,7 @@ const router = async (message: Message) => {
                             const snapshot = crypto.captureMlsSnapshot();
                             if (!snapshot) throw new Error("Could not save cloud device state");
                             await setCloudCredentials(credentials, snapshot);
+                            await unlockBackups(password);
                             response = {success: true};
                         } finally {
                             login.device.free();
@@ -321,6 +335,17 @@ const router = async (message: Message) => {
             case "cloudapprove":
                 if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
                 await cloud.approve(message.requestId, message.code);
+                response = {success: true};
+                break;
+            case "backupnow":
+                await backupNow();
+                response = {success: true};
+                break;
+            case "backupstatus":
+                response = {success: true, status: await getBackupStatus()};
+                break;
+            case "backupschedule":
+                await saveBackupSchedule(message);
                 response = {success: true};
                 break;
             default:
