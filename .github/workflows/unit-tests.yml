@@ -17,6 +17,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Install wasm target and wasm-pack
+        run: |
+          rustup target add wasm32-unknown-unknown
+          curl -sSf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+      - name: Generate WebAssembly bindings
+        run: wasm-pack build src/wasm/crypto --target bundler --no-opt -- --locked
       - run: npm ci --legacy-peer-deps
       - run: npm test -- --runInBand
 
