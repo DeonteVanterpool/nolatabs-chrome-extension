@@ -9,6 +9,9 @@ import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
 import {backupNow, getBackupStatus, getPreferences, runScheduledBackup, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
+import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
+import {stateMigrationReady, resolveStateMigration} from "src/libs/db/state";
+import {MigrationConflict} from "src/libs/db/migrate_legacy_database";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
 const keepAlive = () => {setInterval(chrome.runtime.getPlatformInfo, 20e3); console.log("kept alive")};
@@ -107,6 +110,31 @@ const router = async (message: Message) => {
     try {
         console.log("Processing message: ", message.kind);
         switch (message.kind) {
+            case "migrationstatus": {
+                const conflicts: {database: "storage" | "state"; legacy: string; current: string}[] = [];
+                for (const [database, ready] of [
+                    ["storage", storageMigrationReady],
+                    ["state", stateMigrationReady],
+                ] as const) {
+                    try {
+                        await ready();
+                    } catch (error) {
+                        if (!(error instanceof MigrationConflict)) throw error;
+                        conflicts.push({database, legacy: error.legacyName, current: error.targetName});
+                    }
+                }
+                response = {success: true, conflicts};
+                break;
+            }
+            case "resolvemigration":
+                if (message.decision !== "keep-current" && message.decision !== "use-legacy") {
+                    throw new Error("Invalid migration decision");
+                }
+                if (message.database === "storage") await resolveStorageMigration(message.decision);
+                else if (message.database === "state") await resolveStateMigration(message.decision);
+                else throw new Error("Invalid migration database");
+                response = {success: true};
+                break;
             case "command":
                 console.log("exucuting command")
                 if (message.action in commandRouter) {

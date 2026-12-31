@@ -18,6 +18,10 @@ const WelcomeWrapper: React.FC = () => {
 };
 
 const AuthGuard: React.FC = () => {
+    const [conflicts, setConflicts] = useState<{database: "storage" | "state"; legacy: string; current: string}[]>([]);
+    const [migrationError, setMigrationError] = useState("");
+    const [resolving, setResolving] = useState(false);
+    const [migrationChecked, setMigrationChecked] = useState(false);
     const [authState, setAuthState] = useState<{
         isWelcomed: boolean;
         isLoggedIn: boolean;
@@ -43,7 +47,42 @@ const AuthGuard: React.FC = () => {
     };
 
 
+    const checkMigrations = async () => {
+        const result: {success: boolean; conflicts?: typeof conflicts; error?: string} =
+            await chrome.runtime.sendMessage({kind: "migrationstatus"});
+        if (!result?.success || !result.conflicts) throw new Error(result?.error || "Could not check local data.");
+        setConflicts(result.conflicts);
+        setMigrationChecked(true);
+        return result.conflicts;
+    };
+
+    const resolveMigration = async (decision: "keep-current" | "use-legacy") => {
+        if (!conflicts.length || resolving) return;
+        if (decision === "use-legacy" && !window.confirm(
+            `Replace all data in ${conflicts[0].current} with data from ${conflicts[0].legacy}? This cannot be undone.`
+        )) return;
+        setResolving(true);
+        setMigrationError("");
+        try {
+            const result: {success: boolean; error?: string} = await chrome.runtime.sendMessage({
+                kind: "resolvemigration", database: conflicts[0].database, decision,
+            });
+            if (!result?.success) throw new Error(result?.error || "Could not resolve local data.");
+            const remaining = await checkMigrations();
+            if (!remaining.length) window.location.reload();
+        } catch (error) {
+            setMigrationError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setResolving(false);
+        }
+    };
+
     useEffect(() => {
+        checkMigrations().catch(error => setMigrationError(error instanceof Error ? error.message : String(error)));
+    }, []);
+
+    useEffect(() => {
+        if (!migrationChecked || conflicts.length) return;
         (async () => {
             const [loggedIn, welcomeStatus] = await Promise.all([
                 checkLoggedIn(),
@@ -56,7 +95,7 @@ const AuthGuard: React.FC = () => {
                 isLoading: false,
             });
         })();
-    }, []);
+    }, [migrationChecked, conflicts.length]);
 
     useEffect(() => {
         const callBack = (message: {kind: "hookCreateUser" | "hookLoggedIn"}) => {
@@ -78,6 +117,19 @@ const AuthGuard: React.FC = () => {
     }, []);
 
     const location = useLocation();
+    if (migrationError || conflicts.length) {
+        const conflict = conflicts[0];
+        return <div className="migration-conflict">
+            <h1>Choose local data</h1>
+            {conflict && <>
+                <p>Both {conflict.legacy} (old) and {conflict.current} (current) contain data. Choose which to use. The other database is not merged.</p>
+                <button disabled={resolving} onClick={() => resolveMigration("keep-current")}>Keep current data</button>
+                <button disabled={resolving} onClick={() => resolveMigration("use-legacy")}>Replace current data with old data</button>
+            </>}
+            {migrationError && <p role="alert">{migrationError}</p>}
+            {!conflict && <button onClick={() => { setMigrationError(""); checkMigrations().catch(error => setMigrationError(String(error))); }}>Retry</button>}
+        </div>;
+    }
     if (authState.isLoading) {
         return <div>Loading...</div>
     }
