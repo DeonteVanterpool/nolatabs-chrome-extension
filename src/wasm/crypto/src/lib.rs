@@ -17,6 +17,7 @@ static mut AES_CIPHER: Option<Aes256Gcm> = None;
 static PASSWORD_HASHER: Lazy<Argon2<'static>> = Lazy::new(|| Argon2::default());
 
 pub mod mls;
+pub mod password_auth;
 mod mls_helpers;
 
 /// All sensitive text is sent back as packets. Packets have arbitrary size and can be Box::leaked to have a static lifetime and never drop. The main benefit of sending this Packet tuple is less copies. Copies are bad because sensitive data might lay around in memory, and you have to zeroize them after sending it to Javascript. Extra copies also hurt performance. With packets, we can just hava JS reach directly into WASM linear memory. These packets can be reused for performance critical stuff in the future.
@@ -52,8 +53,6 @@ pub fn argon2_set_password(mut password: Vec<u8>, salt: Vec<u8>) -> Vec<u8> {
 
 #[wasm_bindgen]
 pub fn aes_encrypt_kek(mut data: Vec<u8>, nonce: &[u8]) -> Result<Vec<u8>, JsError> {
-    println!("aes_encrypt_kek: data len: {}, nonce len: {}", data.len(), nonce.len());
-    println!("KEK_BUF: {:?}", unsafe { &KEK_BUF });
     let cipher = unsafe { Aes256Gcm::new_from_slice(&KEK_BUF).unwrap() };
     let ciphertext = cipher.encrypt(&Nonce::try_from(nonce).unwrap(), data.as_ref()).unwrap();
     aes_decrypt_kek(ciphertext.clone(), nonce)?;
@@ -91,8 +90,14 @@ pub fn logged_in() -> bool {
 }
 
 #[wasm_bindgen]
-pub fn log_out() -> () {
-    unsafe { AES_CIPHER = None; }
+pub fn log_out() -> Result<(), JsError> {
+    let result = mls::clear_mls().map_err(JsError::from);
+    unsafe {
+        AES_CIPHER = None;
+        KEK_BUF.zeroize();
+        MASTER_KEY_BUF.zeroize();
+    }
+    result
 }
 
 #[wasm_bindgen]

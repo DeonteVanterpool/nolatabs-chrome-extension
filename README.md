@@ -2,6 +2,16 @@
 
 GranolaTabs is a Chromium and Firefox extension for organizing browser tabs as versioned repositories. It provides local tab-history workflows and connects to the GranolaTabs API for account and cloud features.
 
+Cloud signup uses the local unlock password. Verify the email address, then choose
+**Finish signup after email verification** in Settings. To use another device, log in
+and approve its code from an existing device; if no device is available, use verified-email
+recovery. Existing accounts without a usable device and password verifier require manual recovery.
+The backend must be configured for cloud authentication before these features are available.
+To enable cloud login for an existing account, unlock the extension on an authorized device
+with its existing identity available, then use **Enable login for an existing account** in
+Settings. The account email must be verified. If the device identity is unavailable, manual
+recovery is required.
+
 ## Requirements
 
 - Node.js 18 or newer

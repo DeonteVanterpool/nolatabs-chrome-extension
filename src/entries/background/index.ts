@@ -3,10 +3,11 @@ import "./commands";
 import * as unix from "src/libs/handlers/unix";
 import * as user from "src/libs/handlers/user";
 import {openWelcomePage, watchDuplicateTabs} from "src/libs/handlers/welcome";
-import {fetchMe} from "src/libs/db/storage";
+import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPendingCloudSignup, setPendingCloudSignup, setCloudCredentials, hasUser} from "src/libs/db/storage";
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
-import {signup} from "src/libs/api/client";
+import * as cloud from "src/libs/api/cloud";
+import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
 const keepAlive = () => {setInterval(chrome.runtime.getPlatformInfo, 20e3); console.log("kept alive")};
@@ -42,6 +43,17 @@ chrome.runtime.onConnect.addListener(async (_port) => {
 });
 
 let messageQueue: Promise<any> = Promise.resolve(); // queue to ensure that messages are processed sequentially, to avoid race conditions
+let pendingCloudLogin: cloud.PendingLogin | undefined;
+
+function clearPendingCloudLogin() {
+    pendingCloudLogin?.device.free();
+    pendingCloudLogin = undefined;
+}
+
+async function requireLocalPassword(password: Uint8Array): Promise<void> {
+    if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+    if (!await authenticate(password)) throw new Error("Incorrect local password");
+}
 
 interface CommandRouter {
     [key: string]: (args: string[]) => Promise<any>;
@@ -107,39 +119,75 @@ const router = async (message: Message) => {
                 response = {success: logged, loggedIn: logged};
                 break;
             case "welcome":
-                console.log("Received welcome message: ", message);
                 message satisfies WelcomeMessage;
+                if (!message.password) {
+                    response = {success: false, error: "Password must not be empty"};
+                    break;
+                }
                 const passwordSalt = crypto.generateSalt();
-                console.log("salting");
-                const passwordHash = crypto.uint8ArrayToBase64(await crypto.argon2HashMasterKey(crypto.encode(message.password), passwordSalt));
-                console.log("hashing");
-                console.log("creating local user");
-                await user.createLocalUser(
-                    message.devMode,
-                    passwordHash,
-                    crypto.uint8ArrayToBase64(passwordSalt),
-                );
+                const newPassword = crypto.encode(message.password);
+                try {
+                    if (message.cloud) {
+                        if (!pendingCloudLogin || await cloud.checkLogin(pendingCloudLogin) !== "approved") {
+                            throw new Error("Cloud device approval is required");
+                        }
+                        const verify = new CloudDevice(newPassword, pendingCloudLogin.credentials.accountSalt, pendingCloudLogin.credentials.deviceSalt);
+                        try {
+                            if (crypto.uint8ArrayToHex(verify.public_key()) !== crypto.uint8ArrayToHex(pendingCloudLogin.credentials.publicKey)) {
+                                throw new Error("Password does not match the approved device");
+                            }
+                        } finally {
+                            verify.free();
+                        }
+                        pendingCloudLogin.device.activate(crypto.encode(pendingCloudLogin.credentials.email));
+                    }
+                    const passwordHash = crypto.uint8ArrayToBase64(await crypto.argon2HashMasterKey(newPassword, passwordSalt));
+                    await user.createLocalUser(
+                        message.devMode,
+                        passwordHash,
+                        crypto.uint8ArrayToBase64(passwordSalt),
+                        message.cloud ? pendingCloudLogin?.credentials : undefined,
+                    );
+                    if (message.cloud) clearPendingCloudLogin();
+                } finally {
+                    newPassword.fill(0);
+                }
+                chrome.runtime.sendMessage({kind: "hookLoggedIn"});
                 response = {success: true};
                 break
             case "checkWelcomeStatus":
                 response = await user.checkWelcomeStatus();
                 break;
             case "locallogin":
+                if (await crypto.isLoggedIn()) {
+                    response = {success: true};
+                    break;
+                }
                 const me = await fetchMe();
                 const passwordBytes = crypto.encode(message.password);
-                console.log("bytes", passwordBytes)
-                if (!(await authenticate(passwordBytes))) {
-                    response = {success: false, error: "Incorrect password"} as Response;
-                    break
+                try {
+                    if (!(await authenticate(passwordBytes))) {
+                        response = {success: false, error: "Incorrect password"} as Response;
+                        break
+                    }
+                    await crypto.argon2HashMasterKey(passwordBytes, me.passwordSalt)
+                    await crypto.decrypt_kek(me.encryptedMasterKey, me.encryptionKeyNonce)
+                    try {
+                        const [credentials, snapshot] = await Promise.all([getCloudCredentials(), getMlsSnapshot()]);
+                        if (credentials) {
+                            crypto.restoreCloudDevice(passwordBytes, credentials, snapshot);
+                        } else if (snapshot) {
+                            crypto.restoreMlsSnapshot(snapshot);
+                        }
+                    } catch (error) {
+                        await crypto.logOut();
+                        throw error;
+                    }
+                    chrome.runtime.sendMessage({kind: "hookLoggedIn"})
+                    response = {success: true}
+                } finally {
+                    passwordBytes.fill(0);
                 }
-                await crypto.argon2HashMasterKey(passwordBytes, me.passwordSalt)
-                console.log("Length of encryptedMasterKey: ", me.encryptedMasterKey.length)
-                console.log("Length of encryptionKeyNonce: ", me.encryptionKeyNonce.length)
-                console.log(me.encryptedMasterKey, me.encryptionKeyNonce)
-                await crypto.decrypt_kek(me.encryptedMasterKey, me.encryptionKeyNonce)
-                passwordBytes.fill(0);
-                chrome.runtime.sendMessage({kind: "hookLoggedIn"})
-                response = {success: true}
                 break;
             case "rendermermaid":
                 const diagram = await unix.renderGraph();
@@ -150,27 +198,138 @@ const router = async (message: Message) => {
                 }
                 break
             case "logout":
+                const snapshot = await crypto.isLoggedIn() ? crypto.captureMlsSnapshot() : undefined;
+                if (snapshot) await setMlsSnapshot(snapshot);
                 await crypto.logOut();
                 await chrome.runtime.sendMessage({kind: "hookLoggedIn"})
                 response = {success: true, loggedIn: false};
                 break
             case "cloudsignup":
-                crypto.initialize(await crypto.sha2Hash(new Uint8Array(crypto.encode(message.email))))
-                const result = await signup(message.username, message.email)
-                if (result.isOk) {
-                    response = {success: true, res: result.value}
-                } else {
-                    response = {success: false, error: result.error}
+                {
+                    const password = crypto.encode(message.password);
+                    try {
+                        await requireLocalPassword(password);
+                        if (await getCloudCredentials()) throw new Error("A cloud account is already linked");
+                        if (crypto.hasMlsCredentials()) throw new Error("An existing device identity is active; use existing account enrollment");
+                        let credentials = await getPendingCloudSignup();
+                        if (credentials && credentials.email !== message.email) {
+                            throw new Error("A signup for another email is already pending");
+                        }
+                        if (!credentials) {
+                            const accountSalt = crypto.generateSalt();
+                            const deviceSalt = crypto.generateSalt();
+                            const device = new CloudDevice(password, accountSalt, deviceSalt);
+                            try {
+                                credentials = {
+                                    accountId: crypto.uuid(), deviceId: crypto.uuid(), email: message.email,
+                                    accountSalt, deviceSalt, publicKey: device.public_key(),
+                                };
+                            } finally {
+                                device.free();
+                            }
+                            await setPendingCloudSignup(credentials);
+                        }
+                        await cloud.signup(message.username, password, credentials);
+                        response = {success: true};
+                    } finally {
+                        password.fill(0);
+                    }
+                    break;
                 }
-                break
+            case "cloudsignupcheck":
+                {
+                    const password = crypto.encode(message.password);
+                    try {
+                        await requireLocalPassword(password);
+                        const credentials = await getPendingCloudSignup();
+                        if (!credentials) throw new Error("No cloud signup is pending");
+                        if (crypto.hasMlsCredentials() &&
+                            crypto.uint8ArrayToHex(crypto.public_key()) !== crypto.uint8ArrayToHex(credentials.publicKey)) {
+                            throw new Error("An existing device identity is active");
+                        }
+                        const login = await cloud.startLogin(credentials.email, password, credentials);
+                        try {
+                            if (login.requestId || login.credentials.deviceId !== credentials.deviceId) {
+                                throw new Error("This signup device is not registered; account recovery may be required");
+                            }
+                            login.device.activate(crypto.encode(credentials.email));
+                            const snapshot = crypto.captureMlsSnapshot();
+                            if (!snapshot) throw new Error("Could not save cloud device state");
+                            await setCloudCredentials(credentials, snapshot);
+                            response = {success: true};
+                        } finally {
+                            login.device.free();
+                        }
+                    } finally {
+                        password.fill(0);
+                    }
+                    break;
+                }
+            case "cloudenroll":
+                {
+                    const password = crypto.encode(message.password);
+                    try {
+                        await requireLocalPassword(password);
+                        if (await getCloudCredentials()) throw new Error("A cloud account is already linked");
+                        const snapshot = crypto.captureMlsSnapshot();
+                        if (!snapshot) throw new Error("No usable existing device identity; manual recovery is required");
+                        const saved = await getMlsSnapshot();
+                        if (saved && (crypto.uint8ArrayToHex(saved.publicKey) !== crypto.uint8ArrayToHex(snapshot.publicKey) ||
+                            crypto.uint8ArrayToHex(saved.identity) !== crypto.uint8ArrayToHex(snapshot.identity))) {
+                            throw new Error("The active device does not match the saved identity");
+                        }
+                        await setMlsSnapshot(snapshot);
+                        await cloud.enroll(password);
+                        response = {success: true};
+                    } finally {
+                        password.fill(0);
+                    }
+                    break;
+                }
+            case "cloudlogin":
+                {
+                    if (await hasUser()) throw new Error("A local account already exists");
+                    clearPendingCloudLogin();
+                    const password = crypto.encode(message.password);
+                    try {
+                        pendingCloudLogin = await cloud.startLogin(message.email, password);
+                        response = pendingCloudLogin.requestId
+                            ? {success: true, status: "pending", code: pendingCloudLogin.code, deviceId: pendingCloudLogin.credentials.deviceId, approvalMethods: pendingCloudLogin.approvalMethods}
+                            : {success: true, status: "approved"};
+                    } finally {
+                        password.fill(0);
+                    }
+                    break;
+                }
+            case "cloudlogincheck":
+                if (!pendingCloudLogin) throw new Error("Start cloud login again");
+                response = {success: true, status: await cloud.checkLogin(pendingCloudLogin)};
+                break;
+            case "cloudlogincancel":
+                clearPendingCloudLogin();
+                response = {success: true};
+                break;
+            case "cloudrecovery":
+                if (!pendingCloudLogin) throw new Error("Start cloud login again");
+                await cloud.recover(pendingCloudLogin);
+                response = {success: true};
+                break;
+            case "cloudrequests":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                response = {success: true, requests: await cloud.listRequests()};
+                break;
+            case "cloudapprove":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                await cloud.approve(message.requestId, message.code);
+                response = {success: true};
+                break;
             default:
-                response = {success: false, error: "unrecognized message: " + message.kind} as Response;
+                response = {success: false, error: "Unrecognized message"} as Response;
         }
     } catch (error) {
-        console.error("Error processing message: ", error);
-        response = {success: false, error: "Error processing message: " + (error as Error).message} as Response;
+        console.error("Error processing message kind:", message.kind);
+        response = {success: false, error: cloud.errorMessage(error)} as Response;
     }
-    console.log("Sending response: ", response);
     return response
 }
 
@@ -181,17 +340,14 @@ chrome.runtime.onMessage.addListener((message: Message, sender, sendResponse): b
     if (sender.id !== chrome.runtime.id) {
         return false;
     }
-    console.log("Received message: ", message);
+    console.log("Received message kind: ", message.kind);
+    const task = messageQueue.then(() => router(message));
+    messageQueue = task.then(() => undefined, () => undefined);
     const isFirefox = typeof browser !== 'undefined';
     if (isFirefox) {
-        return (async () => {
-            return await router(message);
-        })();
+        return task;
     } else {
-        messageQueue = messageQueue.then(async () => {
-            const response = await router(message);
-            sendResponse(response)
-        }).catch(e => console.error(e));
+        task.then(sendResponse).catch(e => console.error(e));
         return true;
     }
 });

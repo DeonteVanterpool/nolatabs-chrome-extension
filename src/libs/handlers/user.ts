@@ -25,13 +25,12 @@ export async function setSettings(settings: UserSettings): Promise<boolean> {
     return await db.setSettings(settings);
 }
 
-export async function createLocalUser(devMode: boolean, passwordHash: string, passwordSalt: string): Promise<void> {
+export async function createLocalUser(devMode: boolean, passwordHash: string, passwordSalt: string, cloudCredentials?: db.CloudCredentials): Promise<void> {
     const nonce = crypto.generateSalt(12);
-    console.log("Creating local user with devMode:", devMode, "passwordHash:", passwordHash, "passwordSalt:", passwordSalt, "nonce:", nonce);
     let user: User = {
         username: "",
-        email: "",
-        id: "",
+        email: cloudCredentials?.email ?? "",
+        id: cloudCredentials?.accountId ?? "",
         premium: false,
         passwordVerification: base64ToUint8Array(passwordHash),
         passwordSalt: base64ToUint8Array(passwordSalt),
@@ -45,5 +44,12 @@ export async function createLocalUser(devMode: boolean, passwordHash: string, pa
             commitMode: "timer",
         }
     } satisfies User;
-    await db.createUser(user);
+    const snapshot = cloudCredentials ? crypto.captureMlsSnapshot() : undefined;
+    if (cloudCredentials && !snapshot) {
+        throw new Error("Cloud device is not initialized");
+    }
+    const result = await db.createUser(user, cloudCredentials, snapshot);
+    if (result.isErr) {
+        throw new Error(result.error);
+    }
 }

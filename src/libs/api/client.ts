@@ -3,7 +3,7 @@ import { err, ok } from 'true-myth/result';
 import * as crypto from '../handlers/cryptography';
 
 const encoder = new TextEncoder();
-const defaultBaseUrl = 'https://api.granolatabs.com';
+export const defaultBaseUrl = 'https://api.granolatabs.com';
 
 export type AccountSettings = {
   preferred_command_style: 'terminal style' | 'plain-english style';
@@ -24,19 +24,6 @@ export type UpdateAccountSettings = Omit<
   preferred_command_style: 'unix' | 'plain-english';
 };
 
-export type AddDevicePayload = {
-  uuid: string;
-  device_id: string;
-  public_key: string;
-  timestamp: number;
-  message: number[];
-};
-
-export type PendingDevice = {
-  device_info: AddDevicePayload;
-  sig: string;
-};
-
 export type BackupInfo = {
   device_id: string | null;
   parts: number;
@@ -53,8 +40,7 @@ export type BackupPayload = {
 type RequestOptions = {
   method?: string;
   body?: string;
-  contentType?: string;
-  signing?: 'body' | 'authenticated';
+  signing?: 'authenticated';
 };
 
 type ResponseParser<T> = (response: Response) => Promise<T>;
@@ -99,7 +85,7 @@ export class ApiClient {
     const headers = new Headers();
 
     if (options.body !== undefined) {
-      headers.set('Content-Type', options.contentType ?? 'application/json');
+      headers.set('Content-Type', 'application/json');
     }
 
     if (options.signing) {
@@ -175,44 +161,6 @@ export class ApiClient {
     return this.request('/ping', {}, (response) => response.text());
   }
 
-  async signup(
-    username: string,
-    email: string
-  ): Promise<Result<string, string>> {
-    let payload: {
-      username: string;
-      email: string;
-      account_salt: number[];
-      uuid: string;
-      device_id: string;
-      public_key: string;
-      timestamp: number;
-    };
-    try {
-      payload = {
-        username: username || '',
-        email: email || '',
-        account_salt: Array.from(crypto.generateSalt(16)),
-        uuid: crypto.uuid(),
-        device_id: crypto.uuid(),
-        public_key: toHex(crypto.public_key()),
-        timestamp: Math.floor(Date.now() / 1000),
-      };
-    } catch (error) {
-      return err(
-        `Signing error: ${
-          error instanceof Error ? error.message : String(error)
-        }`
-      );
-    }
-
-    return this.request(
-      '/auth/signup',
-      { method: 'POST', body: JSON.stringify(payload), signing: 'body' },
-      async (response) => (await response.text()) || 'Signup successful'
-    );
-  }
-
   verifyEmail(userId: string, nonce: string): Promise<Result<string, string>> {
     return this.request(
       `/auth/verify-email/${encodeURIComponent(userId)}/${encodeURIComponent(
@@ -248,35 +196,6 @@ export class ApiClient {
       '/devices',
       { signing: 'authenticated' },
       parseJson<string[]>
-    );
-  }
-
-  initiateAddDevice(payload: AddDevicePayload): Promise<Result<void, string>> {
-    return this.request(
-      '/devices/initiate_add',
-      { method: 'POST', body: JSON.stringify(payload), signing: 'body' },
-      async () => undefined
-    );
-  }
-
-  pendingDevice(): Promise<Result<PendingDevice, string>> {
-    return this.request(
-      '/devices/adding',
-      { signing: 'authenticated' },
-      parseJson<PendingDevice>
-    );
-  }
-
-  confirmAddDevice(publicKey: string): Promise<Result<void, string>> {
-    return this.request(
-      '/devices/add',
-      {
-        method: 'POST',
-        body: publicKey,
-        contentType: 'text/plain',
-        signing: 'authenticated',
-      },
-      async () => undefined
     );
   }
 
@@ -381,13 +300,6 @@ export class ApiClient {
 }
 
 const defaultClient = new ApiClient();
-
-export function signup(
-  username: string,
-  email: string
-): Promise<Result<string, string>> {
-  return defaultClient.signup(username, email);
-}
 
 export function start_checkout(
   type: 1 | 2,

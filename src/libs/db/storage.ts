@@ -17,6 +17,35 @@ interface UserInfo {
     encryptionKeyNonce: Uint8Array,
     encryptedMasterKey: Uint8Array,
     premium: boolean,
+    cloudCredentials?: CloudCredentials,
+    pendingCloudSignup?: CloudCredentials,
+    mlsSnapshot?: MlsSnapshot,
+}
+
+export interface CloudCredentials {
+    accountId: string;
+    deviceId: string;
+    email: string;
+    accountSalt: Uint8Array;
+    deviceSalt: Uint8Array;
+    publicKey: Uint8Array;
+}
+
+export interface MlsSnapshot {
+    ciphertext: Uint8Array;
+    nonce: Uint8Array;
+    publicKey: Uint8Array;
+    identity: Uint8Array;
+}
+
+function validateCloudSnapshot(credentials: CloudCredentials, snapshot: MlsSnapshot): void {
+    if (credentials.accountSalt.length !== 16 || credentials.deviceSalt.length !== 16) {
+        throw new Error("Invalid cloud device salt");
+    }
+    if (!credentials.publicKey.length || credentials.publicKey.length !== snapshot.publicKey.length ||
+        !credentials.publicKey.every((value, i) => value === snapshot.publicKey[i])) {
+        throw new Error("Cloud device and MLS snapshot do not match");
+    }
 }
 
 interface UserSettings {
@@ -231,6 +260,63 @@ export const hasUser = async (): Promise<boolean> => {
     return !!userInfo;
 }
 
+export const getCloudCredentials = async (): Promise<CloudCredentials | undefined> => {
+    await dbReady;
+    return (await db.userInfo.get("global_config"))?.cloudCredentials;
+}
+
+export const setCloudCredentials = async (credentials: CloudCredentials, snapshot: MlsSnapshot): Promise<void> => {
+    validateCloudSnapshot(credentials, snapshot);
+    await dbReady;
+    await db.transaction('rw', db.userInfo, async () => {
+        const existing = await db.userInfo.get("global_config");
+        if (!existing) throw new Error("Cannot save cloud credentials without a local user");
+        if (existing.cloudCredentials &&
+            (existing.cloudCredentials.accountId !== credentials.accountId ||
+             existing.cloudCredentials.deviceId !== credentials.deviceId ||
+             existing.cloudCredentials.publicKey.length !== credentials.publicKey.length ||
+             !existing.cloudCredentials.publicKey.every((value, i) => value === credentials.publicKey[i]))) {
+            throw new Error("A different cloud device is already linked");
+        }
+        await db.userInfo.update("global_config", {cloudCredentials: credentials, mlsSnapshot: snapshot, pendingCloudSignup: undefined});
+    });
+}
+
+export const getPendingCloudSignup = async (): Promise<CloudCredentials | undefined> => {
+    await dbReady;
+    return (await db.userInfo.get("global_config"))?.pendingCloudSignup;
+}
+
+export const setPendingCloudSignup = async (credentials: CloudCredentials): Promise<void> => {
+    await dbReady;
+    await db.transaction('rw', db.userInfo, async () => {
+        const existing = await db.userInfo.get("global_config");
+        if (!existing) throw new Error("Cannot save signup without a local user");
+        if (existing.cloudCredentials) throw new Error("A cloud account is already linked");
+        if (existing.pendingCloudSignup &&
+            (existing.pendingCloudSignup.accountId !== credentials.accountId ||
+             existing.pendingCloudSignup.deviceId !== credentials.deviceId)) {
+            throw new Error("Another cloud signup is pending");
+        }
+        await db.userInfo.update("global_config", {pendingCloudSignup: credentials});
+    });
+}
+
+export const getMlsSnapshot = async (): Promise<MlsSnapshot | undefined> => {
+    await dbReady;
+    return (await db.userInfo.get("global_config"))?.mlsSnapshot;
+}
+
+export const setMlsSnapshot = async (snapshot: MlsSnapshot): Promise<void> => {
+    await dbReady;
+    await db.transaction('rw', db.userInfo, async () => {
+        const existing = await db.userInfo.get("global_config");
+        if (!existing) throw new Error("Cannot save MLS state without a local user");
+        if (existing.cloudCredentials) validateCloudSnapshot(existing.cloudCredentials, snapshot);
+        await db.userInfo.update("global_config", {mlsSnapshot: snapshot});
+    });
+}
+
 export const createRepository = async (repo: Repository) => {
     await dbReady;
     await db.repos.add({...repo} satisfies Repo)
@@ -297,23 +383,34 @@ export const renameRepository = async (repoId: string, newName: string): Promise
     return ok()
 }
 
-export const createUser = async (user: User): Promise<Result<Unit, string>> => {
-    await dbReady;
-    console.log("createUser called with user:", user);
-    if (await db.userInfo.get("global_config")) { // user present already in database
-        return err("user already exists")
+export const createUser = async (user: User, cloudCredentials?: CloudCredentials, mlsSnapshot?: MlsSnapshot): Promise<Result<Unit, string>> => {
+    if (cloudCredentials) {
+        if (!mlsSnapshot) throw new Error("Cloud device requires an MLS snapshot");
+        validateCloudSnapshot(cloudCredentials, mlsSnapshot);
     }
-    await db.userInfo.add({
-        singleton: "global_config",
-        ...user
-    } satisfies UserInfo);
-
-    await db.userSettings.add({
-        singleton: "global_config",
-        ...user.settings,
+    await dbReady;
+    const result = await db.transaction('rw', [db.userInfo, db.userSettings], async () => {
+        if (await db.userInfo.get("global_config")) {
+            return err("user already exists");
+        }
+        await db.userInfo.add({
+            singleton: "global_config",
+            ...user,
+            ...(cloudCredentials ? {cloudCredentials} : {}),
+            ...(mlsSnapshot ? {mlsSnapshot} : {}),
+        } satisfies UserInfo);
+        await db.userSettings.add({
+            singleton: "global_config",
+            ...user.settings,
+        });
+        return ok();
     });
-
-    return ok()
+    if (result.isOk) {
+        chrome.runtime.sendMessage({kind: "hookCreateUser"}).catch((error) => {
+            console.error("Could not notify frontend about local user creation", error);
+        });
+    }
+    return result;
 }
 
 export const saveCommitAndUpdateBranch = async (repoId: string, commit: git.Commit, branchId: string) => {
@@ -328,13 +425,6 @@ export const saveCommitAndUpdateBranch = async (repoId: string, commit: git.Comm
         await upsertBranch(branchId, repoId, branchName ?? "main", commit.hash);
     });
 };
-
-export const hookCreateUser = db.userInfo.hook("creating");
-
-hookCreateUser.subscribe((_primKey, obj) => {
-    console.log("hookCreateUser triggered, sending message to background script.");
-    chrome.runtime.sendMessage({kind: "hookCreateUser", obj: obj});
-})
 
 export const fetchBranchIdByName = async (repoId: string, branchName: string): Promise<Result<string, string>> => {
     await dbReady;

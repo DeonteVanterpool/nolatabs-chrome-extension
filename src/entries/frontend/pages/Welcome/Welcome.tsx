@@ -44,7 +44,7 @@ const Welcome: React.FC<Props> = ({}) => {
                 return <CreatePasswordStep select={handleSelect} form={form} setform={setForm} />;
 
             case "cloudlogin":
-                return <CloudLoginStep select={handleSelect} />
+                return <CloudLoginStep select={handleSelect} form={form} setform={setForm} />
 
             case "commandStyle":
                 return <CommandStyleStep form={form} />

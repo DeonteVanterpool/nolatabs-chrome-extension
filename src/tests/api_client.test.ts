@@ -21,34 +21,6 @@ beforeEach(() => {
   global.fetch = mockFetch as typeof fetch;
 });
 
-test('signup signs the exact JSON body with the endpoint path as context', async () => {
-  mockFetch.mockResolvedValue({
-    ok: true,
-    status: 200,
-    text: async () => 'Signup successful',
-  });
-  const client = new ApiClient('http://localhost:3892');
-
-  const result = await client.signup('Example', 'user@example.com');
-
-  expect(result.isOk).toBe(true);
-  const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-  expect(url).toBe('http://localhost:3892/auth/signup');
-  const payload = JSON.parse(options.body as string);
-  expect(payload).toMatchObject({
-    username: 'Example',
-    email: 'user@example.com',
-    public_key: 'ab',
-    account_salt: Array(16).fill(0),
-  });
-  expect(payload.signature).toBeUndefined();
-  expect(new Headers(options.headers).get('x-signature')).toBe('cd');
-  expect(crypto.sign_message).toHaveBeenCalledWith(
-    new TextEncoder().encode(JSON.stringify(payload)),
-    new TextEncoder().encode('/auth/signup')
-  );
-});
-
 test('authenticated requests sign the timestamp and body and use JSON authorization', async () => {
   mockFetch.mockResolvedValue({
     ok: true,
@@ -108,19 +80,4 @@ test('reads the raw account salt returned by the backend', async () => {
   });
   const result = await new ApiClient('http://localhost:3892').getSalt('user');
   expect(result).toEqual({ isOk: true, value: salt });
-});
-
-test('confirms a device using its public key as the signed text body', async () => {
-  mockFetch.mockResolvedValue({ ok: true, status: 200 });
-  const result = await new ApiClient('http://localhost:3892').confirmAddDevice(
-    'abcd'
-  );
-  expect(result.isOk).toBe(true);
-  const [url, options] = mockFetch.mock.calls[0] as [string, RequestInit];
-  expect(url).toBe('http://localhost:3892/devices/add');
-  expect(options.body).toBe('abcd');
-  expect(new Headers(options.headers).get('Content-Type')).toBe('text/plain');
-  const [message, context] = (crypto.sign_message as jest.Mock).mock.calls[0];
-  expect(message.slice(8)).toEqual(new TextEncoder().encode('abcd'));
-  expect(context).toEqual(new TextEncoder().encode('/devices/add'));
 });
