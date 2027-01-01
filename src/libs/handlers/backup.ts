@@ -1,6 +1,5 @@
 import {AccountSettings, ApiClient, IncrementalBackup, UpdateAccountSettings} from '../api/client';
 import {applyRepositoryRestore, CloudCredentials, countCommitsSince, exportStorage, getCloudCredentials, reviewRepositoryRestore, setMlsSnapshot} from '../db/storage';
-import {exportState} from '../db/state';
 import {BackupChoice, BackupSections, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
 import {AUTO_COMMIT_STATE_KEY, runAutoCommit} from './auto_commit';
 import {ensureBackupCode} from './backup_code';
@@ -181,7 +180,6 @@ async function performBackup(credentials: CloudCredentials, onlyIfChanged: boole
     const storage = await exportStorage();
     const sections: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(storage).map(([name, value]) => [`storage:${name}`, value])),
-        windowState: await exportState(),
         extensionStorage: local,
     };
 

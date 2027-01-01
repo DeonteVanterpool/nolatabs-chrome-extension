@@ -12,7 +12,8 @@ import {ensureBackupCode, rotateBackupCode} from "src/libs/handlers/backup_code"
 import {recordTabChange} from "src/libs/handlers/auto_commit";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
-import {stateMigrationReady, resolveStateMigration} from "src/libs/db/state";
+import {stateMigrationReady, resolveStateMigration, updateWindowIdForSession} from "src/libs/db/state";
+import {getLastFocusedNormalWindow, getWindowById} from "src/libs/handlers/browserWindow";
 import {MigrationConflict} from "src/libs/db/migrate_legacy_database";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
@@ -72,7 +73,7 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
         console.warn("[focusChange] window id was <0")
         return;
     }
-    if ((await chrome.windows.get(windowId)).type === "normal") {
+    if (await getWindowById(windowId)) {
         await openWelcomePage(windowId);
     }
 })
@@ -95,42 +96,63 @@ async function requireLocalPassword(password: Uint8Array): Promise<void> {
 }
 
 interface CommandRouter {
-    [key: string]: (args: string[]) => Promise<any>;
+    [key: string]: (args: string[], context: unix.WindowContext) => Promise<any>;
 }
 
 const commandRouter = {
-    "commit": async (args: string[]) => {
-        return await unix.handleCommit(args);
-    },
-    "edit": async (args: string[]) => {
-        return await unix.handleEdit(args);
-    },
-    "touch": async (args: string[]) => {
-        return await unix.handleTouch(args);
-    },
-    "rm": async (args: string[]) => {
-        return await unix.handleRm(args);
-    },
-    "mv": async (args: string[]) => {
-        return await unix.handleMv(args);
-    },
-    "init": async (args: string[]) => {
-        return await unix.handleInit(args);
-    },
-    "branch": async (args: string[]) => {
-        return await unix.handleBranch(args);
-    },
-    "checkout": async (args: string[]) => {
-        return await unix.handleCheckout(args);
-    },
-    "merge": async (args: string[]) => {
-        return await unix.handleMerge(args);
-    }
+    "commit": unix.handleCommit,
+    "edit": unix.handleEdit,
+    "touch": (args: string[]) => unix.handleTouch(args),
+    "rm": (args: string[]) => unix.handleRm(args),
+    "mv": (args: string[]) => unix.handleMv(args),
+    "init": unix.handleInit,
+    "branch": unix.handleBranch,
+    "checkout": unix.handleCheckout,
+    "merge": unix.handleMerge,
 } satisfies CommandRouter;
+
+/** Resolves the window a message came from. Uses sender.tab.windowId rather than getCurrent() in the service worker. */
+async function getWindowContext(sender: chrome.runtime.MessageSender): Promise<unix.WindowContext> {
+    let window: chrome.windows.Window | undefined;
+    const senderWindowId = sender.tab?.windowId;
+    if (senderWindowId && senderWindowId > 0) {
+        try {
+            const candidate = await chrome.windows.get(senderWindowId);
+            if (candidate?.type === "normal") window = candidate;
+        } catch {
+            // The tab/window disappeared; fall back below.
+        }
+    }
+    if (!window) {
+        window = await getLastFocusedNormalWindow();
+    }
+    if (!window?.id || window.id <= 0) {
+        return {windowId: 0, sessionId: null};
+    }
+    const context = {windowId: window.id, sessionId: window.sessionId ?? null};
+    if (context.sessionId) {
+        await updateWindowIdForSession(context.sessionId, context.windowId);
+    }
+    return context;
+}
+
+/** Sends a message only to extension pages located in the given browser window. */
+async function notifyWindow(windowId: number, payload: unknown): Promise<void> {
+    if (!Number.isInteger(windowId) || windowId <= 0) return;
+    try {
+        const frontendUrl = chrome.runtime.getURL("frontend.html");
+        const tabs = await chrome.tabs.query({windowId});
+        await Promise.all(tabs
+            .filter((tab) => tab.id !== undefined && (tab.pendingUrl || tab.url || "").startsWith(frontendUrl))
+            .map((tab) => chrome.tabs.sendMessage(tab.id!, payload).catch(() => undefined)));
+    } catch {
+        // The window may have been closed while the command was running.
+    }
+}
 
 type Response = any;
 
-const router = async (message: Message) => {
+const router = async (message: Message, sender: chrome.runtime.MessageSender) => {
     let response: Response;
     try {
         console.log("Processing message: ", message.kind);
@@ -162,21 +184,35 @@ const router = async (message: Message) => {
                 break;
             case "command":
                 console.log("exucuting command")
-                if (message.action in commandRouter) {
-                    const res = await commandRouter[message.action as keyof typeof commandRouter](message.args)
-                    if (res.isOk) {
-                        response = {success: true, ...(res.value as Record<string, unknown> ?? {})};
+                {
+                    const context = await getWindowContext(sender);
+                    if (message.action in commandRouter) {
+                        const res = await commandRouter[message.action as keyof typeof commandRouter](message.args, context)
+                        if (res.isOk) {
+                            response = {success: true, ...(res.value as Record<string, unknown> ?? {})};
+                        } else {
+                            response = {success: false, ...{error: res.error}};
+                        }
+                        console.log(response);
                     } else {
-                        response = {success: false, ...{error: res.error}};
+                        response = {success: false, error: "unrecognized command: " + message.action} as Response;
+                        console.log(response);
                     }
-                    console.log(response);
-                } else {
-                    response = {success: false, error: "unrecognized command: " + message.action} as Response;
-                    console.log(response);
+                    await notifyWindow(context.windowId, {
+                        kind: "hookCommandExecuted", action: message.action, args: message.args, response,
+                    });
                 }
                 console.log("exutude")
-                chrome.runtime.sendMessage({kind: "hookCommandExecuted", action: message.action, args: message.args, response: response});
+                break
+            case "openrepo": {
+                const context = await getWindowContext(sender);
+                const res = await unix.handleOpenRepo(message.repoId, context);
+                response = res.isOk ? {success: true} : {success: false, error: res.error};
+                await notifyWindow(context.windowId, {
+                    kind: "hookCommandExecuted", action: "edit", args: [], response,
+                });
                 break;
+            };
             case "checkLoggedIn":
                 const logged = await crypto.isLoggedIn();
                 console.log("crypto.isLoggedIn(): " + logged)
@@ -258,14 +294,22 @@ const router = async (message: Message) => {
                     passwordBytes.fill(0);
                 }
                 break;
-            case "rendermermaid":
-                const diagram = await unix.renderGraph();
+            case "rendermermaid": {
+                const context = await getWindowContext(sender);
+                const diagram = await unix.renderGraph(context.windowId);
                 if (diagram.isOk) {
                     response = {success: true, diagram: diagram.value}
                 } else {
                     response = {success: false, error: diagram.error}
                 }
                 break
+            }
+            case "windowstate": {
+                const context = await getWindowContext(sender);
+                const binding = await unix.getWindowState(context);
+                response = {success: true, state: binding ?? null};
+                break
+            }
             case "logout":
                 clearPendingRestore();
                 const snapshot = await crypto.isLoggedIn() ? crypto.captureMlsSnapshot() : undefined;
@@ -446,7 +490,7 @@ chrome.runtime.onMessage.addListener((message: Message, sender, sendResponse): b
         return false;
     }
     console.log("Received message kind: ", message.kind);
-    const task = messageQueue.then(() => router(message));
+    const task = messageQueue.then(() => router(message, sender));
     messageQueue = task.then(() => undefined, () => undefined);
     const isFirefox = typeof browser !== 'undefined';
     if (isFirefox) {

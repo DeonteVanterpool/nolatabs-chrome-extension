@@ -1,3 +1,5 @@
+import {getLastFocusedNormalWindow} from "src/libs/handlers/browserWindow";
+
 const extensionUrl = chrome.runtime.getURL("frontend.html");
 
 // Several events fire at once when a window opens, so checks must not overlap
@@ -31,7 +33,8 @@ async function removeDuplicates(windowId: number): Promise<boolean> {
 
 export function openWelcomePage(windowId?: number): Promise<void> {
     return enqueue(async () => {
-        const id = windowId ?? (await chrome.windows.getCurrent()).id!;
+        const id = windowId ?? (await getLastFocusedNormalWindow())?.id;
+        if (!id) return;
         if (!(await removeDuplicates(id))) {
             await chrome.tabs.create({
                 windowId: id,

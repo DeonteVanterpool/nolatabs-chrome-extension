@@ -4,7 +4,6 @@ import {CommitHashInput} from 'src/libs/logic/git';
 import {Repository} from 'src/models/git';
 import * as state from 'src/libs/db/state';
 import * as db from 'src/libs/db/storage';
-import * as helpers from 'src/libs/helpers';
 import {Result, Unit} from 'true-myth';
 import {err, ok} from 'true-myth/result';
 import {createCommit, defaultCommitGraph, buildSnapshot} from 'src/libs/logic/git';
@@ -16,10 +15,22 @@ import * as crypto from './cryptography';
 const stringRegex = /.+/;
 const repoNameRegex = /^[\w.\-/]+$/
 
+export interface WindowContext {
+    windowId: number;
+    sessionId: string | null;
+}
+
+function validContext(context: WindowContext): Result<WindowContext, string> {
+    if (!context || !Number.isInteger(context.windowId) || context.windowId <= 0) {
+        return err("No active browser window.");
+    }
+    return ok(context);
+}
+
 // COMMANDS:
 /** Creates a new commit with the given author, message, and tabs, and updates the branch pointer to point to the new commit.
 * args: [message: string] */
-export async function handleCommit(args: string[]): Promise<Result<Commit, string>> {
+export async function handleCommit(args: string[], context: WindowContext): Promise<Result<Commit, string>> {
     // input validation
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for commit command. Expected at least 1 arguments: commit <message>");
@@ -28,7 +39,10 @@ export async function handleCommit(args: string[]): Promise<Result<Commit, strin
         return err("Invalid commit message. Message must be a non-empty string.");
     }
 
-    const result = await commitCurrentWindow(args[0], false);
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
+    const result = await commitCurrentWindow(args[0], false, ctx.value.windowId);
     if (result.isErr) {
         return err(result.error);
     }
@@ -38,7 +52,7 @@ export async function handleCommit(args: string[]): Promise<Result<Commit, strin
     return ok(result.value);
 }
 
-export async function handleInit(args: string[]): Promise<Result<Unit, string>> {
+export async function handleInit(args: string[], context: WindowContext): Promise<Result<Unit, string>> {
     // input validation
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for init command. Expected at least 1 arguments: init <repoName>");
@@ -47,43 +61,31 @@ export async function handleInit(args: string[]): Promise<Result<Unit, string>> 
         return err("Invalid repo name. Message must contain only alpha numeric characters and hyphens");
     }
 
-    const repoName = args[0]
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
 
-    const initResult = await init(repoName);
-    if (initResult.isErr) {
-        return err(initResult.error);
-    }
-
-    return ok();
+    return await init(args[0], ctx.value);
 }
 
-export async function init(repoName: string): Promise<Result<Unit, string>> {
-    const [currentWindow, me] = await Promise.all([await browserWindow.getCurrentlyFocusedWindow(), await db.fetchMe()]);
-    console.log("currentwindow: ", currentWindow)
-    if (!currentWindow.id) {
-        return err("no currently focused window id?")
-    }
-    if (!currentWindow.sessionId) {
-        console.log("no currently focused session id?")
-    }
+export async function init(repoName: string, context: WindowContext): Promise<Result<Unit, string>> {
+    const me = await db.fetchMe();
     const repoId = crypto.uuid()
     const branchId = crypto.uuid()
 
-    console.log("creating repo")
     const repo = git.createRepository(repoId, repoName, me.id);
-    console.log("creating branch")
     const branch = git.createBranch(branchId, "main", repoId)
 
-    console.log("creating repo in db")
     await db.createRepository(repo);
-    console.log("creating branch in db")
     await db.upsertBranch(branch.id, repoId, branch.name, branch.tipHash);
-    console.log("creating window state in db")
-    await state.createWindowStateForRepo(currentWindow.id, currentWindow.sessionId ?? null, repoId, branchId);
+
+    const attached = await attachRepoToWindow(context, repoId, branchId);
+    if (attached.isErr) {
+        return err(attached.error);
+    }
     return ok();
 }
 
-export async function handleMerge(args: string[]): Promise<Result<Unit, string>> {
+export async function handleMerge(args: string[], context: WindowContext): Promise<Result<Unit, string>> {
     // input validation
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for merge command. Expected at least 1 arguments: merge <branchName>");
@@ -92,39 +94,36 @@ export async function handleMerge(args: string[]): Promise<Result<Unit, string>>
         return err("Invalid branch name. Message must be a non-empty string.");
     }
 
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
     const branchName = args[0]
 
-    const currentlyOpenedRepoId = await helpers.getCurrentlyFocusedRepoId();
-    if (!currentlyOpenedRepoId || currentlyOpenedRepoId.isErr) {
-        return err("No repo is currently opened");
-    }
-
-    const currentlyOpenedBranchId = await state.fetchCurrentlyOpenedBranchForRepo(currentlyOpenedRepoId.value);
-    if (!currentlyOpenedBranchId || currentlyOpenedBranchId.isErr) {
-        return err("No branch is currently opened for the current repo");
-    }
-
-    const mergeResult = await merge(branchName);
+    const mergeResult = await merge(branchName, ctx.value);
     if (mergeResult.isErr) {
         return mergeResult;
-    };
-    const branchNameResult = await db.fetchBranchById(currentlyOpenedBranchId.value);
-    if (branchNameResult.isErr) {
-        return err(branchNameResult.error);
     }
-    const checkoutResult = await checkout(branchNameResult.value.name);
-    if (checkoutResult.isErr) {
-        return checkoutResult;
+
+    const binding = await state.fetchStateForWindow(ctx.value.windowId);
+    if (!binding) {
+        return err("No repository open in this window.");
     }
-    return ok()
+    const branchResult = await db.fetchBranchById(binding.branchId);
+    if (branchResult.isErr) {
+        return err(branchResult.error);
+    }
+    return await checkout(branchResult.value.name, ctx.value);
 }
 
-export async function merge(branchName: string): Promise<Result<Unit, string>> {
-    const repoIdRes = await helpers.getCurrentlyFocusedRepoId();
-    if (repoIdRes.isErr) {
-        return err(repoIdRes.error);
+export async function merge(branchName: string, context: WindowContext): Promise<Result<Unit, string>> {
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
+    const binding = await state.fetchStateForWindow(ctx.value.windowId);
+    if (!binding) {
+        return err("No repository open in this window.");
     }
-    const repoId = repoIdRes.value;
+    const repoId = binding.repoId;
 
     const branchIdRes = await db.fetchBranchIdByName(repoId, branchName);
     if (branchIdRes.isErr) {
@@ -133,16 +132,8 @@ export async function merge(branchName: string): Promise<Result<Unit, string>> {
     const branchId = branchIdRes.value;
     console.log("merging branch: ", branchName, "branchId: ", branchId, "repoId: ", repoId)
 
-    const currentlyOpenedBranchId = await state.fetchCurrentlyOpenedBranchForRepo(repoId);
-    if (!currentlyOpenedBranchId) {
-        return err("No branch is currently opened for this repo");
-    }
-
-    if (currentlyOpenedBranchId.isErr) {
-        return err("no branch currently checked out?")
-    }
-
-    const currentlyOpenedBranchTipRes = await db.readBranchTip(currentlyOpenedBranchId.value);
+    const currentlyOpenedBranchId = binding.branchId;
+    const currentlyOpenedBranchTipRes = await db.readBranchTip(currentlyOpenedBranchId);
     if (currentlyOpenedBranchTipRes.isErr) {
         return err(currentlyOpenedBranchTipRes.error);
     }
@@ -170,7 +161,7 @@ export async function merge(branchName: string): Promise<Result<Unit, string>> {
 
     const timestamp = new Date();
     const me = await db.fetchMe();
-    const message = `Merge branch '${branchName}' into '${(await db.fetchBranchById(currentlyOpenedBranchId.value)).map(b => b.name).unwrapOr("unknown") ?? "unknown"}'`;
+    const message = `Merge branch '${branchName}' into '${(await db.fetchBranchById(currentlyOpenedBranchId)).map(b => b.name).unwrapOr("unknown") ?? "unknown"}'`;
 
     const parents = [currentlyOpenedBranchTip, branchToMergeTip];
     console.log("parents", parents)
@@ -179,7 +170,7 @@ export async function merge(branchName: string): Promise<Result<Unit, string>> {
     console.log("hash: ", hashInput.stringify())
     const hash = await crypto.sha2Hash(crypto.encode(hashInput.stringify()) as Uint8Array<ArrayBuffer>);
 
-    const branch = await db.fetchBranchById(currentlyOpenedBranchId.value);
+    const branch = await db.fetchBranchById(currentlyOpenedBranchId);
     if (branch.isErr) {
         return err(branch.error)
     }
@@ -189,84 +180,78 @@ export async function merge(branchName: string): Promise<Result<Unit, string>> {
     console.log("commit", newCommit);
 
     // update storage
-    await db.saveCommitAndUpdateBranch(repoId, newCommit, currentlyOpenedBranchId.value);
+    await db.saveCommitAndUpdateBranch(repoId, newCommit, currentlyOpenedBranchId);
 
     return ok();
 }
 
+/** Opens a repository in the given window, closing any other window that currently holds it. */
+export async function handleOpenRepo(repoId: string, context: WindowContext): Promise<Result<Unit, string>> {
+    if (!repoId || repoId.trim() === "") {
+        return err("Repository ID must not be empty.");
+    }
+    return await edit(repoId, context);
+}
+
 /** command to change directory into a repo
 * args: [repoName: string] **/
-export async function handleEdit(args: string[]): Promise<Result<Unit, string>> {
-    const currentlyOpenedRepositoryPromise = helpers.getCurrentlyFocusedRepoId();
+export async function handleEdit(args: string[], context: WindowContext): Promise<Result<Unit, string>> {
     // input validation
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for edit command. Expected at least 1 arguments: edit <repoName>");
     }
 
-    // parse arguments
-    const repoName: string = args[0];
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
 
-    const [repoId, currentlyOpenedRepository] = await Promise.all([db.fetchRepositoryIdByName(repoName), currentlyOpenedRepositoryPromise]);
+    const repoName: string = args[0];
+    const repoId = await db.fetchRepositoryIdByName(repoName);
     if (repoId.isErr) {
         return err(repoId.error);
     }
-    if (!currentlyOpenedRepository.isErr) {
-        if (repoId.value === currentlyOpenedRepository.value) {
-            return err("repo is already open");
-        }
-    }
 
-    // edit the repo
-    await edit(repoId.value);
-
-    return ok();
+    return await edit(repoId.value, ctx.value);
 }
 
 /** command to remove a repository
  * args: [repoName: string] **/
-export async function handleRm(args: string[]) {
-    const currentlyOpenedRepositoryPromise = helpers.getCurrentlyFocusedRepoId();
+export async function handleRm(args: string[]): Promise<Result<Unit, string>> {
     // input validation
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for rm command. Expected at least 1 arguments: rm <repoName>");
     }
 
-    // parse arguments
-    const repoName: string = args[0];
-
-    const [repoId, currentlyOpenedRepository] = await Promise.all([db.fetchRepositoryIdByName(repoName), currentlyOpenedRepositoryPromise]);
+    const repoName = args[0];
+    const repoId = await db.fetchRepositoryIdByName(repoName);
     if (repoId.isErr) {
         return err(repoId.error);
     }
-    if (currentlyOpenedRepository.isErr) {
-        return err(currentlyOpenedRepository.error);
-    }
 
+    const binding = await state.fetchBindingForRepo(repoId.value);
     await state.deleteRepository(repoId.value);
     await db.deleteRepository(repoId.value);
+
+    if (binding) {
+        await browserWindow.clearUnpinnedTabs(binding.windowId);
+    }
 
     return ok()
 }
 
 /** command to move/rename a repository
  * args: [repoName: string] **/
-export async function handleMv(args: string[]) {
-    const currentlyOpenedRepositoryPromise = helpers.getCurrentlyFocusedRepoId();
+export async function handleMv(args: string[]): Promise<Result<Unit, string>> {
     // input validation
     if (args.length < 2 || args[0].trim() === "") {
-        return err("Not enough arguments provided for rm command. Expected at least 1 arguments: rm <repoName>");
+        return err("Not enough arguments provided for mv command. Expected at least 2 arguments: mv <repoName> <newName>");
     }
 
-    // parse arguments
-    const repoName: string = args[0];
-    const newName: string = args[1];
+    const repoName = args[0];
+    const newName = args[1];
 
-    const [repoId, currentlyOpenedRepository] = await Promise.all([db.fetchRepositoryIdByName(repoName), currentlyOpenedRepositoryPromise]);
+    const repoId = await db.fetchRepositoryIdByName(repoName);
     if (repoId.isErr) {
         return err(repoId.error);
-    }
-    if (currentlyOpenedRepository.isErr) {
-        return err(currentlyOpenedRepository.error);
     }
 
     await db.renameRepository(repoId.value, newName);
@@ -278,7 +263,6 @@ export async function handleMv(args: string[]) {
  * args: [repoName: string] **/
 export async function handleTouch(args: string[]): Promise<Result<string, string>> {
     // input validation
-    console.log("handleTouch", args);
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for touch command. Expected at least 1 arguments: touch <repoName>");
     }
@@ -286,14 +270,11 @@ export async function handleTouch(args: string[]): Promise<Result<string, string
         return err("Invalid repo name. Message must contain only alpha numeric characters and hyphens");
     }
 
-    const repoName = args[0]
-
-    return await touch(repoName);
+    return await touch(args[0]);
 }
 
-export async function handleBranch(args: string[]): Promise<Result<string, string>> {
+export async function handleBranch(args: string[], context: WindowContext): Promise<Result<string, string>> {
     // input validation
-    console.log("handleBranch", args);
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for branch command. Expected at least 1 arguments: branch <branchName>");
     }
@@ -301,36 +282,26 @@ export async function handleBranch(args: string[]): Promise<Result<string, strin
         return err("Invalid branch name. Message must be a non-empty string.");
     }
 
-    const branchName = args[0]
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
 
-    return await branch(branchName);
+    return await branch(args[0], ctx.value);
 }
 
-export async function branch(branchName: string): Promise<Result<string, string>> {
-    console.log("branch", branchName);
-    const [currentWindow] = await Promise.all([await browserWindow.getCurrentlyFocusedWindow(), await db.fetchMe()]);
-    if (!currentWindow.id) {
-        return err("no currently focused window id?")
+export async function branch(branchName: string, context: WindowContext): Promise<Result<string, string>> {
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
+    const binding = await state.fetchStateForWindow(ctx.value.windowId);
+    if (!binding) {
+        return err("No repository open in this window.");
     }
-    if (!currentWindow.sessionId) {
-        console.log("no currently focused session id?")
-    }
-    const repoIdRes = await helpers.getCurrentlyFocusedRepoId();
-    if (repoIdRes.isErr) {
-        return err(repoIdRes.error);
-    }
-    const repoId = repoIdRes.value;
+    const repoId = binding.repoId;
 
     const branchId = crypto.uuid()
-
-    console.log("creating branch")
     const branch = git.createBranch(branchId, branchName, repoId)
 
-    const currentlyOpenedBranchId = await state.fetchCurrentlyOpenedBranchForRepo(repoId);
-    if (currentlyOpenedBranchId.isErr) {
-        return err("no currently opened branch?")
-    }
-    const currentlyOpenedBranchTipRes = await db.readBranchTip(currentlyOpenedBranchId.value);
+    const currentlyOpenedBranchTipRes = await db.readBranchTip(binding.branchId);
     let currentlyOpenedBranchTip;
     if (currentlyOpenedBranchTipRes.isErr) {
         console.log("error reading currently opened branch tip: ", currentlyOpenedBranchTipRes.error)
@@ -344,9 +315,8 @@ export async function branch(branchName: string): Promise<Result<string, string>
     return ok(branchId)
 }
 
-export async function handleCheckout(args: string[]): Promise<Result<Unit, string>> {
+export async function handleCheckout(args: string[], context: WindowContext): Promise<Result<Unit, string>> {
     // input validation
-    console.log("handleCheckout", args);
     if (args.length < 1 || args[0].trim() === "") {
         return err("Not enough arguments provided for checkout command. Expected at least 1 arguments: checkout <branchName>");
     }
@@ -354,111 +324,101 @@ export async function handleCheckout(args: string[]): Promise<Result<Unit, strin
         return err("Invalid branch name. Message must be a non-empty string.");
     }
 
-    const branchName = args[0]
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
 
-    return await checkout(branchName);
+    return await checkout(args[0], ctx.value);
 }
 
-export async function checkout(branchName: string): Promise<Result<Unit, string>> {
-    console.log("checkout", branchName);
-    const [currentWindow] = await Promise.all([await browserWindow.getCurrentlyFocusedWindow(), await db.fetchMe()]);
-    if (!currentWindow.id) {
-        return err("no currently focused window id?")
-    }
-    if (!currentWindow.sessionId) {
-        console.log("no currently focused session id?")
-    }
-    const repoIdRes = await helpers.getCurrentlyFocusedRepoId();
-    if (repoIdRes.isErr) {
-        return err(repoIdRes.error);
-    }
-    const repoId = repoIdRes.value;
+export async function checkout(branchName: string, context: WindowContext): Promise<Result<Unit, string>> {
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
 
-    console.log(branchName)
+    const binding = await state.fetchStateForWindow(ctx.value.windowId);
+    if (!binding) {
+        return err("No repository open in this window.");
+    }
+    const repoId = binding.repoId;
+
     const branchIdRes = await db.fetchBranchIdByName(repoId, branchName);
     if (branchIdRes.isErr) {
         return err(branchIdRes.error);
     }
-    const branchId = branchIdRes.value;
 
-    console.log("checking out branch: ", branchName, "branchId: ", branchId, "repoId: ", repoId)
-    await state.updateWindowStateForRepo(currentWindow.id, currentWindow.sessionId ?? null, repoId, branchId);
-    console.log("updated window state for repoId: ", repoId, "branchId: ", branchId)
-
-    return ok()
+    return await attachRepoToWindow(ctx.value, repoId, branchIdRes.value);
 }
 
 export async function touch(repoName: string): Promise<Result<string, string>> {
-    console.log("touch", repoName);
-    const [currentWindow, me] = await Promise.all([await browserWindow.getCurrentlyFocusedWindow(), await db.fetchMe()]);
-    console.log("currentwindow: ", currentWindow)
-    if (!currentWindow.id) {
-        return err("no currently focused window id?")
-    }
-    if (!currentWindow.sessionId) {
-        console.log("no currently focused session id?")
-    }
+    const me = await db.fetchMe();
     const repoId = crypto.uuid()
     const branchId = crypto.uuid()
 
-    console.log("creating repo")
     const repo = git.createRepository(repoId, repoName, me.id);
-    console.log("creating branch")
     const branch = git.createBranch(branchId, "main", repoId)
 
-    console.log("creating repo in db")
     await db.createRepository(repo);
-    console.log("creating branch in db")
     await db.upsertBranch(branch.id, repoId, branch.name, branch.tipHash);
-    console.log("creating window state in db")
-    await state.createWindowStateForRepo(null, null, repoId, branchId);
+    await state.setRepoState(repoId, branchId);
 
     return ok(repoId)
 }
 
 // FUNCTIONS:
-async function edit(repoId: string): Promise<Result<Unit, string>> {
-    const currentWindow = await browserWindow.getCurrentlyFocusedWindow();
-    console.log("currentwindow: ", currentWindow)
-    if (!currentWindow.id) {
-        return err("no currently focused window id?")
-    }
-    if (!currentWindow.sessionId) {
-        console.log("no currently focused session id?")
-    }
-    const currentWindowState = await state.fetchStateForWindow(currentWindow.id);
-    if (currentWindowState && repoId === currentWindowState.repoId) { // repo already open. No need to edit
-        console.log("repo already open. No need to edit")
+async function edit(repoId: string, context: WindowContext): Promise<Result<Unit, string>> {
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
+    const currentWindowState = await state.fetchStateForWindow(ctx.value.windowId);
+    if (currentWindowState && repoId === currentWindowState.repoId) {
         return ok();
     }
 
-    console.log("editing repo: ", repoId)
-    console.log("new edit")
-    // prepare inputs to get the tabs from the repository we need to cd into
-    let currentlyOpenedBranchId = await state.fetchCurrentlyOpenedBranchForRepo(repoId);
-    console.log("second line")
-    
-    if (currentlyOpenedBranchId.isErr) {
-        console.log("first branch")
-        const branches = (await db.fetchBranchesForRepo(repoId));
-        if (branches.isErr) {
-            console.log("second branch")
-            return err("unreachable. currentlyOpenedBranchId should exist");
+    let branchId: string | undefined;
+    const repoState = await state.fetchRepoState(repoId);
+    if (repoState) {
+        const activeBranch = await db.fetchBranchById(repoState.activeBranchId);
+        if (activeBranch.isOk && activeBranch.value.repoId === repoId) {
+            branchId = activeBranch.value.id;
         }
-        currentlyOpenedBranchId = ok(branches.value[0].id)
-        await checkout(branches.value[0].name)
-        console.log("passed third branch")
     }
-    if (currentlyOpenedBranchId.isErr) {
-        return err("unreachable. currentlyOpenedBranchId should exist");
+    if (!branchId) {
+        const branches = await db.fetchBranchesForRepo(repoId);
+        if (branches.isErr) {
+            return err(branches.error);
+        }
+        if (branches.value.length === 0) {
+            return err("Repository has no branches.");
+        }
+        const fallback = branches.value.find(b => b.name === "main") ?? branches.value[0];
+        branchId = fallback.id;
     }
 
-    console.log("currentlyOpenedBranchId: ", currentlyOpenedBranchId)
-    // update browser
-    await state.updateWindowStateForRepo(currentWindow.id, currentWindow.sessionId ?? null, repoId, currentlyOpenedBranchId.value);
-    console.log("updated window state for repoId: ", repoId, "branchId: ", currentlyOpenedBranchId)
+    return await attachRepoToWindow(ctx.value, repoId, branchId);
+}
 
-    return ok()
+async function attachRepoToWindow(context: WindowContext, repoId: string, branchId: string): Promise<Result<Unit, string>> {
+    const ctx = validContext(context);
+    if (ctx.isErr) return err(ctx.error);
+
+    const bindResult = await state.bindRepoToWindow(ctx.value.windowId, ctx.value.sessionId, repoId, branchId);
+    if (bindResult.isErr) {
+        return err(bindResult.error);
+    }
+
+    const previousWindowId = bindResult.value.previousWindowId;
+    const previousSessionId = bindResult.value.previousSessionId;
+    if (previousWindowId !== undefined && previousWindowId !== ctx.value.windowId) {
+        if (previousSessionId) {
+            await browserWindow.closeWindow(previousWindowId, previousSessionId);
+        } else {
+            await browserWindow.closeWindow(previousWindowId);
+        }
+    }
+
+    void openBranchTabs(ctx.value.windowId, repoId, branchId).catch((error) => {
+        console.error("Could not restore tabs for window", ctx.value.windowId, error);
+    });
+    return ok();
 }
 
 export async function listRepositories(): Promise<Repository[]> {
@@ -467,15 +427,28 @@ export async function listRepositories(): Promise<Repository[]> {
     return repositories;
 }
 
-export async function renderGraph(): Promise<Result<string, string>> {
-    const repoIdRes = await helpers.getCurrentlyFocusedRepoId();
-    if (repoIdRes.isErr) return err(repoIdRes.error);
-    const repoId = repoIdRes.value;
+export async function getWindowState(context: WindowContext): Promise<state.WindowState | undefined> {
+    if (!context || !Number.isInteger(context.windowId) || context.windowId <= 0) {
+        return undefined;
+    }
+    if (context.sessionId) {
+        await state.updateWindowIdForSession(context.sessionId, context.windowId);
+    }
+    return await state.fetchStateForWindow(context.windowId);
+}
 
-    const branchId = await state.fetchCurrentlyOpenedBranchForRepo(repoId);
-    if (!branchId || branchId.isErr) return err("No branch is currently opened for this repo");
+export async function renderGraph(windowId: number): Promise<Result<string | null, string>> {
+    if (!Number.isInteger(windowId) || windowId <= 0) {
+        return ok(null);
+    }
+    const binding = await state.fetchStateForWindow(windowId);
+    if (!binding) {
+        return ok(null);
+    }
+    const repoId = binding.repoId;
+    const branchId = binding.branchId;
 
-    const tip = await db.readBranchTip(branchId.value);
+    const tip = await db.readBranchTip(branchId);
     if (tip.isErr) return err(tip.error);
 
     if (!tip.value) {
@@ -485,28 +458,9 @@ export async function renderGraph(): Promise<Result<string, string>> {
     const commits = await db.readCommits(repoId);
     const commitGraph = defaultCommitGraph(commits);
 
-    const branchTips = new Map<string, string>();
-    const branches = await db.fetchBranchesForRepo(repoId);
-    if (branches.isErr) return err(branches.error);
-    for (const branch of branches.value) {
-        if (branch.tipHash) {
-            branchTips.set(branch.name, branch.tipHash);
-        }
-    }
     const mermaid = git.renderMermaid(commitGraph, tip.value);
     return ok(mermaid);
 }
-
-// HOOKS:
-// clear tabs when a window state is deleted
-state.getHook()("deleting", function (wid, _obj) {
-    console.log("deleting window state for windowId: ", wid)
-    if (wid) {
-        this.onsuccess = async () => {
-            await browserWindow.clearUnpinnedTabs(wid);
-        }
-    }
-});
 
 // Per-window mutex: ensures only one openBranchTabs call is ever in flight
 // for a given window at a time. Without this, two checkouts fired in quick
@@ -525,16 +479,14 @@ function withWindowLock(wid: number, task: () => Promise<void>): Promise<void> {
     return next;
 }
 
-const openBranchTabs = async (wid: number, repoId: string, branchId: string) => {
-    console.log("running updated version")
+async function openBranchTabs(wid: number, repoId: string, branchId: string): Promise<void> {
     await withWindowLock(wid, async () => {
         const branchTip = await db.readBranchTip(branchId);
         if (branchTip.isErr) { // empty repo, no tabs need to open
             throw Error("incorrect branch set for current repo?")
         }
         const commitGraph = defaultCommitGraph(await db.readCommits(repoId));
-        const latestSnapshotTabs = branchTip.value ? buildSnapshot(commitGraph, branchTip.value).map((t) => t.url) : []; // if there is no branch tip, then we have no tabs to open because the snapshot is empty
-        console.log(latestSnapshotTabs);
+        const latestSnapshotTabs = branchTip.value ? buildSnapshot(commitGraph, branchTip.value).map((t) => t.url) : [];
         console.log("clearing unpinned tabs for windowId: ", wid)
         if (wid <= 0) {
             console.warn("[openBranchTabs] Invalid window ID:", wid, "- skipping browser operations");
@@ -550,45 +502,24 @@ const openBranchTabs = async (wid: number, repoId: string, branchId: string) => 
     });
 }
 
-// open specific branch from repo whenever window state changes
-state.getHook()("creating", function (wid, obj) {
-    console.log("creating window state for windowId: ", wid, "repoId: ", obj.repoId, "branchId: ", obj.branchId)
-    if (wid) {
-        this.onsuccess = async () => {
-            console.log("opening tabs for windowId: ", wid, "repoId: ", obj.repoId, "branchId: ", obj.branchId)
-            openBranchTabs(wid, obj.repoId, obj.branchId)
-        }
-        this.onerror = async (error) => {
-            console.error("error opening tabs for windowId: ", wid, "repoId: ", obj.repoId, "branchId: ", obj.branchId, "error: ", error)
-        }
+export async function updateSessionId(window: chrome.windows.Window): Promise<void> {
+    if (window.type !== "normal" || !window.id || window.id <= 0 || !window.sessionId) {
+        return;
     }
-})
-
-// open specific branch from repo whenever window state changes
-state.getHook()("updating", function (this, mods: Partial<{branchId: string, repoId: string}>, wid, _oldObject, _transaction) {
-    console.log("updating window state for windowId: ", wid, "repoId: ", mods.repoId, "branchId: ", mods.branchId)
-    if (
-        wid &&
-        typeof mods.branchId === "string" &&
-        typeof mods.repoId === "string"
-    ) {
-        this.onsuccess = async () => {
-            if (mods.branchId && mods.repoId) {
-                openBranchTabs(wid, mods.repoId, mods.branchId)
-            }
-        }
-    }
-})
-
-async function updateSessionId(window: chrome.windows.Window) {
-    console.log("updating session id for window: ", window.id, "sessionId: ", window.sessionId)
-    if (window.id && window.sessionId) {
-        await state.updateWindowIdForSession(window.sessionId, window.id);
-    }
+    await state.updateWindowIdForSession(window.sessionId, window.id);
 }
 
-chrome.windows.onCreated.addListener(updateSessionId);
+chrome.windows.onCreated.addListener((window) => {
+    void updateSessionId(window);
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+    void state.deleteWindowState(windowId);
+});
 
 chrome.runtime.onStartup.addListener(async () => {
-    chrome.windows.getAll(async (windows) => windows.forEach(updateSessionId));
-})
+    const windows = await chrome.windows.getAll({windowTypes: ["normal"]});
+    for (const window of windows) {
+        await updateSessionId(window);
+    }
+});

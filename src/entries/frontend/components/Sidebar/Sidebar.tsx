@@ -8,10 +8,11 @@ interface Props {
     repos: Repository[];
     commandPalette: React.JSX.Element;
     selectedRepo: Repository | undefined;
+    onSelectRepo: (repo: Repository) => void;
     showSettings: () => void;
 }
 
-const Sidebar: React.FC<Props> = ({repos, commandPalette, selectedRepo, showSettings}: Props) => {
+const Sidebar: React.FC<Props> = ({repos, commandPalette, selectedRepo, onSelectRepo, showSettings}: Props) => {
     const [logoutError, setLogoutError] = useState("");
     const handleLogout = async () => {
         setLogoutError("");
@@ -30,10 +31,20 @@ const Sidebar: React.FC<Props> = ({repos, commandPalette, selectedRepo, showSett
         </div>
         <ul>
             {repos.map((repo) => {
-                if (selectedRepo && repo.name === selectedRepo.name && repo.ownerId === selectedRepo.ownerId) {
-                    return <li className="selected">{repo.name}</li>
-                }
-                return <li>{repo.name}</li>;
+                const selected = selectedRepo && repo.name === selectedRepo.name && repo.ownerId === selectedRepo.ownerId;
+                return <li
+                    key={repo.id}
+                    className={selected ? "selected" : undefined}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectRepo(repo)}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            onSelectRepo(repo);
+                        }
+                    }}
+                >{repo.name}</li>;
             })}
         </ul>
         <div className="bottom">

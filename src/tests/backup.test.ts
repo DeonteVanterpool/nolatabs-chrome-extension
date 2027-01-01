@@ -34,7 +34,6 @@ jest.mock('../libs/db/storage', () => ({
 jest.mock('../libs/handlers/backup_restore', () => ({
     reconstructBackup: (...args: unknown[]) => mockReconstruct(...args),
 }));
-jest.mock('../libs/db/state', () => ({exportState: jest.fn(async () => [{windowId: 1}])}));
 jest.mock('../libs/handlers/cryptography', () => ({
     isLoggedIn: jest.fn(async () => true),
     hasBackupKey: jest.fn(() => true),
@@ -103,7 +102,6 @@ test('encrypts all local data and uploads it in parts', async () => {
         changes: {
             'storage:tabs': [{url: 'https://example.test'}],
             'storage:userInfo': [{key: {$bytes: 'AQI='}}],
-            windowState: [{windowId: 1}],
             extensionStorage: {preference: 'kept'},
         },
     });

@@ -1,23 +1,24 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import MermaidDiagram from '../components/MermaidDiagram';
 import mermaid from 'mermaid';
 import './Main.css'
 import Sidebar from '../components/Sidebar/Sidebar';
-import {useLocation, useNavigate} from 'react-router-dom';
+import {useNavigate} from 'react-router-dom';
 import CommandPalette from '../components/CommandPalette';
-import {Command, Message, RenderMermaidMessage} from 'src/models/messages';
+import {Command, OpenRepoMessage, RenderMermaidMessage, WindowStateMessage} from 'src/models/messages';
 import * as db from 'src/libs/db/storage';
-import {getCurrentlyFocusedRepoId} from 'src/libs/helpers';
 import {Repository} from 'src/models/git';
-import {callbackify} from 'util';
-import {fetchCurrentlyOpenedBranchForRepo} from 'src/libs/db/state';
+import type {WindowState} from 'src/libs/db/state';
 import Settings from './Settings/Settings';
 
 interface Props {}
 
+type WindowStateReply = { success: boolean; state?: WindowState | null; error?: string };
+type MermaidReply = { success: boolean; diagram?: string | null; error?: string };
+
 const Main: React.FC<Props> = () => {
-    let [repos, setRepos] = useState<Repository[]>([]);
-    let [chart, setChart] = useState<string>("no chart to render");
+    const [repos, setRepos] = useState<Repository[]>([]);
+    const [chart, setChart] = useState<string>("");
 
     const navigate = useNavigate();
 
@@ -25,13 +26,10 @@ const Main: React.FC<Props> = () => {
     const [selectedBranch, setSelectedBranch] = useState<string | undefined>(undefined);
     const [availableBranches, setAvailableBranches] = useState<string[]>([]);
 
-    async function fetchRepos() {
+    async function fetchRepos(): Promise<Repository[]> {
         const data = await db.fetchRepositories();
-        console.log("data", data);
-        if (data) {
-            setRepos(data);
-            repos = data;
-        }
+        setRepos(data);
+        return data;
     }
 
     function isValidChart(chart: string): boolean {
@@ -42,71 +40,79 @@ const Main: React.FC<Props> = () => {
         return false;
     }
 
-    const callBack = (message: any) => {
-        if (message.kind === "hookCommandExecuted" || message === "init") {
-            console.log("command executed")
-            fetchRepos().then(() => {
-                console.log(repos);
-                getCurrentlyFocusedRepoId().then((result) => {
-                    console.log("repo id: ", result);
-                    if (result.isOk) {
-                        const repo = repos.find((r) => r.id === result.value);
-                        navigate(`/?repo-id=${result.value}`);
-                        db.fetchBranchesForRepo(result.value).then((branches) => {
-                            if (branches.isOk) {
-                                setAvailableBranches(branches.value.map((b) => b.name));
-                            }
-                        })
-                        setSelectedRepo(repo);
-                        fetchCurrentlyOpenedBranchForRepo(result.value).then((branchResult) => {
-                            if (branchResult.isErr) {
-                                console.log(branchResult.error)
-                                return;
-                            }
-                            db.fetchBranchById(branchResult.value).then((branch) => {
-                                if (branch.isOk) {
-                                    setSelectedBranch(branch.value.name);
-                                }
-                            })
-                        })
-                        console.log(repos);
-                        console.log("found: ", repos.find((r) => r.id === result.value));
-                    }
-                });
-                chrome.runtime.sendMessage({kind: "rendermermaid"} satisfies RenderMermaidMessage).then((mermaidResult: {success: boolean, error?: string, diagram?: string}) => {
-                    if (mermaidResult.success) {
-                        chart = mermaidResult.diagram!
-                        mermaidResult.diagram!.includes("commit") ? setChart(mermaidResult.diagram!) : setChart("")
-                    } else {
-                        chart = "Could not render commit graph for some reason"
-                        setChart("Could not render commit graph for some reason")
-                        console.log(mermaidResult.error)
-                    }
-                });
-                console.log("chart: ", chart)
-            });
+    async function refreshChart() {
+        const mermaidResult: MermaidReply = await chrome.runtime.sendMessage({kind: "rendermermaid"} satisfies RenderMermaidMessage);
+        if (mermaidResult?.success) {
+            setChart(mermaidResult.diagram ?? "");
+        } else {
+            setChart("Could not render commit graph for some reason");
+            console.log(mermaidResult?.error);
         }
     }
+
+    async function refreshWindowState() {
+        const stateResult: WindowStateReply = await chrome.runtime.sendMessage({kind: "windowstate"} satisfies WindowStateMessage);
+        const binding = stateResult?.success ? stateResult.state : null;
+        const currentRepos = await fetchRepos();
+        if (!binding) {
+            setSelectedRepo(undefined);
+            setSelectedBranch(undefined);
+            setAvailableBranches([]);
+            setChart("");
+            return;
+        }
+
+        const repo = currentRepos.find((r) => r.id === binding.repoId);
+        setSelectedRepo(repo);
+        navigate(`/?repo-id=${binding.repoId}`);
+
+        const branches = await db.fetchBranchesForRepo(binding.repoId);
+        if (branches.isOk) {
+            setAvailableBranches(branches.value.map((b) => b.name));
+            const branch = branches.value.find((b) => b.id === binding.branchId);
+            setSelectedBranch(branch?.name);
+        } else {
+            setAvailableBranches([]);
+            setSelectedBranch(undefined);
+        }
+
+        await refreshChart();
+    }
+
     useEffect(() => {
         mermaid.initialize({startOnLoad: true});
-        callBack("init");
-        console.log("initialized")
-        fetchRepos();
-        console.log(repos);
-        chrome.runtime.sendMessage({kind: "rendermermaid"} satisfies RenderMermaidMessage).then((mermaidResult: {success: boolean, error?: string, diagram?: string}) => {
-            if (mermaidResult.success) {
-                setChart(mermaidResult.diagram!)
-            } else {
-                setChart("Could not render commit graph for some reason")
-                console.log(mermaidResult.error)
+        void refreshWindowState();
+
+        const callBack = (message: {kind?: string}) => {
+            if (message.kind === "hookCommandExecuted") {
+                void refreshWindowState();
             }
-        });
-        console.log("chart: ", chart)
+        };
         chrome.runtime.onMessage.addListener(callBack);
         return () => chrome.runtime.onMessage.removeListener(callBack);
     }, []);
 
-    let pallete = <CommandPalette commands={[
+    async function sendCommand(action: string, args: string[]) {
+        const result: {success: boolean; error?: string} = await chrome.runtime.sendMessage(
+            {kind: "command", action, args} satisfies Command,
+        );
+        if (!result?.success && result?.error) {
+            console.error(result.error);
+        }
+        await refreshWindowState();
+    }
+
+    async function openRepo(repo: Repository) {
+        const result: {success: boolean; error?: string} = await chrome.runtime.sendMessage(
+            {kind: "openrepo", repoId: repo.id} satisfies OpenRepoMessage,
+        );
+        if (!result?.success && result?.error) {
+            console.error(result.error);
+        }
+        await refreshWindowState();
+    }
+
+    const pallete = <CommandPalette commands={[
         {
             name: "commit",
             args: ["String"],
@@ -117,7 +123,7 @@ const Main: React.FC<Props> = () => {
         },
         {
             name: "edit",
-            args: ["String"],
+            args: ["RepositoryName"],
         },
         {
             name: "touch",
@@ -145,7 +151,7 @@ const Main: React.FC<Props> = () => {
         }
     ]}
         apply={(exec) => {
-            chrome.runtime.sendMessage({kind: "command", action: exec.command, args: exec.args} satisfies Command);
+            void sendCommand(exec.command, exec.args);
         }}
         repoNames={repos.map((r) => r.name)} />
 
@@ -167,6 +173,9 @@ const Main: React.FC<Props> = () => {
                 repos={repos}
                 commandPalette={pallete}
                 selectedRepo={selectedRepo}
+                onSelectRepo={(repo) => {
+                    void openRepo(repo);
+                }}
                 showSettings={() => {
                     setShowSettings(!showSettings);
                 }}
@@ -175,7 +184,9 @@ const Main: React.FC<Props> = () => {
                 <h1>{selectedRepo ? selectedRepo.name : "no repo selected"}</h1>
                 <span><h2>{selectedBranch ? selectedBranch : "no branch selected"}</h2> | {availableBranches.length > 0 ? availableBranches.filter((b) => b !== selectedBranch).join(" ") : "no branches available"}</span>
                 <div className="repo-content">
-                    {isValidChart(chart) ? (<MermaidDiagram chart={chart} className="mermaid_diagram" />) : (chart)}
+                    {selectedRepo
+                        ? (isValidChart(chart) ? (<MermaidDiagram chart={chart} className="mermaid_diagram" />) : (chart))
+                        : "No repository open in this window. Select a repository to open it."}
                 </div>
             </div>
             {showSettings && <div className="settings-modal">

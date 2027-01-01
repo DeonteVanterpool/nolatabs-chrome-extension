@@ -61,8 +61,43 @@ export async function addAllTabsToGroup(windowId: number, title: string): Promis
     }
 }
 
-/** Gets the currently focused window. Returns `undefined` if focused window does not have a session id. */
-export async function getCurrentlyFocusedWindow(): Promise<chrome.windows.Window> {
-    return await chrome.windows.getCurrent();
+/**
+ * Gets the last focused normal browser window. Safe to call from a service worker,
+ * unlike chrome.windows.getCurrent() which has no well-defined result there.
+ */
+export async function getLastFocusedNormalWindow(): Promise<chrome.windows.Window | undefined> {
+    try {
+        const window = await chrome.windows.getLastFocused({windowTypes: ["normal"]});
+        return window?.type === "normal" ? window : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export async function getWindowById(windowId: number): Promise<chrome.windows.Window | undefined> {
+    if (!Number.isInteger(windowId) || windowId <= 0) return undefined;
+    try {
+        const window = await chrome.windows.get(windowId);
+        return window?.type === "normal" ? window : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Closes another live normal window. Returns false if it no longer exists, is not a
+ * normal window, or belongs to a different browser session than the persisted binding.
+ */
+export async function closeWindow(windowId: number, expectedSessionId?: string): Promise<boolean> {
+    if (!Number.isInteger(windowId) || windowId <= 0) return false;
+    const window = await getWindowById(windowId);
+    if (!window) return false;
+    if (expectedSessionId !== undefined && window.sessionId !== expectedSessionId) return false;
+    try {
+        await chrome.windows.remove(windowId);
+        return true;
+    } catch {
+        return false;
+    }
 }
 

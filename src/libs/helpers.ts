@@ -1,16 +1,11 @@
 import * as state from 'src/libs/db/state';
 import {Result} from "true-myth";
-import * as browserWindow from "src/libs/handlers/browserWindow";
 import {err, ok} from "true-myth/result";
 
-export async function getCurrentlyFocusedRepoId(): Promise<Result<string, string>> {
-    let currentWindow = await browserWindow.getCurrentlyFocusedWindow();
-    if (!currentWindow.id) {
-        return err("No window is currently focused.");
-    }
-    const windowState = await state.fetchStateForWindow(currentWindow.id);
+export async function getOpenedRepoId(windowId: number): Promise<Result<string, string>> {
+    const windowState = await state.fetchStateForWindow(windowId);
     if (!windowState) {
-        return err("Window state not found in storage.");
+        return err("No repository open in this window.");
     }
     return ok(windowState.repoId);
 }

@@ -8,9 +8,9 @@ import {CommitHashInput, buildSnapshot, calculateDifference, createCommit, defau
 import * as browserWindow from 'src/libs/handlers/browserWindow';
 import * as crypto from './cryptography';
 
-/** Commits the unpinned tabs of the currently focused window into the focused repository. */
-export async function commitCurrentWindow(message: string, skipIfUnchanged = false): Promise<Result<Commit | null, string>> {
-    const currentWindowId = (await browserWindow.getCurrentlyFocusedWindow()).id;
+/** Commits the unpinned tabs of the given (or last focused) window into its bound repository. */
+export async function commitCurrentWindow(message: string, skipIfUnchanged = false, windowId?: number): Promise<Result<Commit | null, string>> {
+    const currentWindowId = windowId ?? (await browserWindow.getLastFocusedNormalWindow())?.id;
     if (!currentWindowId) {
         return err("no currently focused window id?")
     }
@@ -19,7 +19,7 @@ export async function commitCurrentWindow(message: string, skipIfUnchanged = fal
     }
 
     const timestamp = new Date();
-    const repoId = await helpers.getCurrentlyFocusedRepoId();
+    const repoId = await helpers.getOpenedRepoId(currentWindowId);
     if (repoId.isErr) {
         return err(repoId.error);
     }

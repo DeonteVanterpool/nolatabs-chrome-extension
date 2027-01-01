@@ -26,7 +26,16 @@ export async function migrateLegacyDatabase(target: Dexie, legacyName: string, d
         await legacy.open();
         const rowsByTable = new Map<string, Record<string, unknown>[]>();
         for (const table of dataTables) {
-            rowsByTable.set(table.name, await legacy.table(table.name).toArray());
+            try {
+                rowsByTable.set(table.name, await legacy.table(table.name).toArray());
+            } catch (error) {
+                // Newer schemas can add tables that never existed in the legacy database.
+                if ((error as {name?: string})?.name === 'NotFoundError') {
+                    rowsByTable.set(table.name, []);
+                    continue;
+                }
+                throw error;
+            }
         }
 
         if (![...rowsByTable.values()].some((rows) => rows.length > 0)) {
