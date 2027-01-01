@@ -25,7 +25,8 @@
         }
     ],
     "host_permissions": [
-      "https://api.granolatabs.com/*"
+      "https://api.granolatabs.com/*",
+      "wss://api.granolatabs.com/*"
     ],
     "commands": {
         "command-pallete": {

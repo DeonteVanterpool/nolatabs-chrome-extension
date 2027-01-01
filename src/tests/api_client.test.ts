@@ -25,13 +25,24 @@ test('authenticated requests sign the timestamp and body and use JSON authorizat
   mockFetch.mockResolvedValue({
     ok: true,
     status: 200,
-    text: async () => '00000000-0000-4000-8000-000000000001',
+    json: async () => ({
+      id: '00000000-0000-4000-8000-000000000001',
+      username: 'tester',
+      verified: true,
+    }),
   });
   const client = new ApiClient('http://localhost:3892');
 
   const result = await client.me();
 
-  expect(result.isOk).toBe(true);
+  expect(result).toEqual({
+    isOk: true,
+    value: {
+      id: '00000000-0000-4000-8000-000000000001',
+      username: 'tester',
+      verified: true,
+    },
+  });
   const [, options] = mockFetch.mock.calls[0] as [string, RequestInit];
   const headers = new Headers(options.headers);
   const authorization = JSON.parse(headers.get('Authorization') as string);

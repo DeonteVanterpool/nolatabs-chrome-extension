@@ -1,4 +1,4 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | BackupCodeMessage | WindowStateMessage | OpenRepoMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | CloudStatusMessage | CloudDevicesMessage | CloudRenameDeviceMessage | CloudLogoutMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | BackupCodeMessage | WindowStateMessage | OpenRepoMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
 
 export interface BackupCodeMessage { kind: "backupcode"; }
 export interface WindowStateMessage { kind: "windowstate"; }
@@ -97,6 +97,24 @@ export interface CloudApproveMessage {
 
 export interface CloudRequestsMessage {
     kind: "cloudrequests",
+};
+
+export interface CloudStatusMessage {
+    kind: "cloudstatus",
+};
+
+export interface CloudDevicesMessage {
+    kind: "clouddevices",
+};
+
+export interface CloudRenameDeviceMessage {
+    kind: "clouddevicerename",
+    deviceId: string,
+    name: string,
+};
+
+export interface CloudLogoutMessage {
+    kind: "cloudlogout",
 };
 
 export interface CloudEnrollMessage {

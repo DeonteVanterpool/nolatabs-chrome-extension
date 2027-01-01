@@ -45,6 +45,18 @@ export type IncrementalBackup = {
   part_count: number;
 };
 
+export type AccountInfo = {
+  id: string;
+  username: string | null;
+  verified: boolean;
+};
+
+export type DeviceInfo = {
+  device_id: string;
+  public_key: string;
+  name: string;
+};
+
 type RequestOptions = {
   method?: string;
   body?: string;
@@ -193,17 +205,15 @@ export class ApiClient {
     );
   }
 
-  me(): Promise<Result<string, string>> {
-    return this.request('/auth/me', { signing: 'authenticated' }, (response) =>
-      response.text()
-    );
+  me(): Promise<Result<AccountInfo, string>> {
+    return this.request('/auth/me', { signing: 'authenticated' }, parseJson<AccountInfo>);
   }
 
-  listDevices(): Promise<Result<string[], string>> {
+  listDevices(): Promise<Result<DeviceInfo[], string>> {
     return this.request(
       '/devices',
       { signing: 'authenticated' },
-      parseJson<string[]>
+      parseJson<DeviceInfo[]>
     );
   }
 

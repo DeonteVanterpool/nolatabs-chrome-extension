@@ -346,6 +346,15 @@ export const getPendingCloudSignup = async (): Promise<CloudCredentials | undefi
     return (await db.userInfo.get("global_config"))?.pendingCloudSignup;
 }
 
+export const clearCloudCredentials = async (): Promise<void> => {
+    await dbReady;
+    await db.transaction('rw', db.userInfo, async () => {
+        const existing = await db.userInfo.get("global_config");
+        if (!existing) throw new Error("Cannot clear cloud credentials without a local user");
+        await db.userInfo.update("global_config", {cloudCredentials: undefined, pendingCloudSignup: undefined});
+    });
+}
+
 export const setPendingCloudSignup = async (credentials: CloudCredentials): Promise<void> => {
     await dbReady;
     await db.transaction('rw', db.userInfo, async () => {

@@ -186,6 +186,7 @@ test('approval checks the confirmation code and sends an approval proof', async 
     const request = {
         request_id: requestId, device_id: newDeviceId, public_key: 'ab',
         created_at: '2027-01-01T00:00:00Z', expires_at: '2027-01-01T00:10:00Z',
+        requested_at: 100,
         enrollment_proof: enrollmentProof,
     };
     await expect(cloud.approve(request, '999999', credentials)).rejects.toThrow('confirmation code');

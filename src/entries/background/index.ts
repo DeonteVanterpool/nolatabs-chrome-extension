@@ -3,7 +3,7 @@ import "./commands";
 import * as unix from "src/libs/handlers/unix";
 import * as user from "src/libs/handlers/user";
 import {openWelcomePage, watchDuplicateTabs} from "src/libs/handlers/welcome";
-import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPendingCloudSignup, setPendingCloudSignup, setCloudCredentials, hasUser} from "src/libs/db/storage";
+import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPendingCloudSignup, setPendingCloudSignup, setCloudCredentials, clearCloudCredentials, hasUser} from "src/libs/db/storage";
 import type {CloudCredentials} from "src/libs/db/storage";
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
@@ -12,6 +12,7 @@ import {backupNow, clearPendingRestore, getBackupStatus, getPreferences, listBac
 import {ensureBackupCode, rotateBackupCode} from "src/libs/handlers/backup_code";
 import {recordTabChange} from "src/libs/handlers/auto_commit";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
+import {openCloudEvents} from "src/libs/api/cloud_events";
 import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
 import {stateMigrationReady, resolveStateMigration, updateWindowIdForSession} from "src/libs/db/state";
 import {getLastFocusedNormalWindow, getWindowById} from "src/libs/handlers/browserWindow";
@@ -155,6 +156,97 @@ async function notifyWindow(windowId: number, payload: unknown): Promise<void> {
     }
 }
 
+/** Verifies the server-reported device requests against their end-to-end proofs. */
+async function verifiedCloudRequests(credentials: CloudCredentials): Promise<cloud.DeviceRequest[]> {
+    const raw = await cloud.listRequests();
+    const requests: cloud.DeviceRequest[] = [];
+    for (const request of raw) {
+        try {
+            requests.push(await cloud.verifyDeviceRequest(request, credentials.accountId));
+        } catch (error) {
+            console.warn("Skipping unverifiable device request", request.request_id, error);
+        }
+    }
+    return requests;
+}
+
+/** The cloud state shown in the UI, from local state plus the authenticated API. */
+async function currentCloudStatus(): Promise<cloud.CloudStatus> {
+    const credentials = await getCloudCredentials();
+    const signup = await getPendingCloudSignup();
+    const status: cloud.CloudStatus = {connected: !!credentials, email: credentials?.email ?? signup?.email};
+    if (credentials) {
+        status.ownDeviceId = credentials.deviceId;
+    } else if (signup) {
+        status.signupPending = true;
+    }
+    if (await crypto.isLoggedIn()) {
+        try {
+            status.account = await cloud.fetchAccount();
+        } catch (error) {
+            console.warn("Could not load cloud account", cloud.errorMessage(error));
+        }
+        if (status.signupPending) {
+            status.signupVerified = status.account?.verified === true;
+        }
+        if (credentials) {
+            try {
+                status.devices = await cloud.listDevices();
+                status.requests = await verifiedCloudRequests(credentials);
+            } catch (error) {
+                console.warn("Could not load cloud devices", cloud.errorMessage(error));
+            }
+        }
+    }
+    return status;
+}
+
+/** Pushes the cloud status to every open extension page. */
+function broadcastCloudStatus(): void {
+    currentCloudStatus().then((status) => {
+        chrome.runtime.sendMessage({kind: "hookCloudStatus", status}).catch(() => undefined);
+    }, (error) => console.error("Could not load cloud status", error));
+}
+
+let cloudEventsSocket: {close(): void} | undefined;
+
+function closeCloudEvents(): void {
+    cloudEventsSocket?.close();
+    cloudEventsSocket = undefined;
+}
+
+/** Keeps one authenticated event socket open while the extension is unlocked. */
+async function openCloudEventsSocket(): Promise<void> {
+    if (cloudEventsSocket || !await crypto.isLoggedIn()) return;
+    cloudEventsSocket = openCloudEvents({
+        onEvent: async (event) => {
+            if (event.kind === "account_verified") {
+                const signup = await getPendingCloudSignup();
+                if (signup) {
+                    // The pending signup is complete; the settings page finishes it.
+                    broadcastCloudStatus();
+                    return;
+                }
+            }
+            // Device requests and renames change the account state; refresh it.
+            broadcastCloudStatus();
+        },
+        onSnapshot: () => broadcastCloudStatus(),
+        onFailure: () => {
+            cloudEventsSocket = undefined;
+        },
+    });
+}
+
+/** Slow safety refresh: makes up for events missed while the socket was down. */
+setInterval(() => {
+    void (async () => {
+        if (!await crypto.isLoggedIn()) return;
+        if (!cloudEventsSocket) await openCloudEventsSocket();
+        broadcastCloudStatus();
+    })().catch((error) => console.error("Cloud status poll failed", error));
+}, 60_000);
+
 type Response = any;
 
 const router = async (message: Message, sender: chrome.runtime.MessageSender) => {
@@ -266,6 +358,8 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                     newPassword.fill(0);
                 }
                 chrome.runtime.sendMessage({kind: "hookLoggedIn"});
+                void openCloudEventsSocket();
+                broadcastCloudStatus();
                 response = {success: true};
                 break
             case "checkWelcomeStatus":
@@ -298,6 +392,8 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                         throw error;
                     }
                     chrome.runtime.sendMessage({kind: "hookLoggedIn"})
+                    void openCloudEventsSocket();
+                    broadcastCloudStatus();
                     response = {success: true}
                 } finally {
                     passwordBytes.fill(0);
@@ -321,10 +417,12 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
             }
             case "logout":
                 clearPendingRestore();
+                closeCloudEvents();
                 const snapshot = await crypto.isLoggedIn() ? crypto.captureMlsSnapshot() : undefined;
                 if (snapshot) await setMlsSnapshot(snapshot);
                 await crypto.logOut();
                 await chrome.runtime.sendMessage({kind: "hookLoggedIn"})
+                broadcastCloudStatus();
                 response = {success: true, loggedIn: false};
                 break
             case "cloudsignup":
@@ -354,6 +452,10 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                         }
                         await cloud.signup(message.username, password, credentials);
                         response = {success: true};
+                        // The signup device is registered; start listening for
+                        // the account_verified event.
+                        void openCloudEventsSocket();
+                        broadcastCloudStatus();
                     } finally {
                         password.fill(0);
                     }
@@ -382,6 +484,8 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                             await unlockBackups(password);
                             await rotateBackupCode();
                             response = {success: true};
+                            broadcastCloudStatus();
+                            void openCloudEventsSocket();
                         } finally {
                             login.device.free();
                         }
@@ -407,6 +511,8 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                         await cloud.enroll(password);
                         await rotateBackupCode();
                         response = {success: true};
+                        broadcastCloudStatus();
+                        void openCloudEventsSocket();
                     } finally {
                         password.fill(0);
                     }
@@ -440,16 +546,7 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                 {
                     const credentials = await getCloudCredentials();
                     if (!credentials) throw new Error("Link a cloud account first");
-                    const raw = await cloud.listRequests();
-                    const requests: cloud.DeviceRequest[] = [];
-                    for (const request of raw) {
-                        try {
-                            requests.push(await cloud.verifyDeviceRequest(request, credentials.accountId));
-                        } catch (error) {
-                            console.warn("Skipping unverifiable device request", request.request_id, error);
-                        }
-                    }
-                    response = {success: true, requests};
+                    response = {success: true, requests: await verifiedCloudRequests(credentials)};
                 }
                 break;
             case "cloudapprove":
@@ -464,7 +561,44 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                     await cloud.approve(request, message.code, credentials);
                     await rotateBackupCode();
                     response = {success: true};
+                    broadcastCloudStatus();
                 }
+                break;
+            case "cloudstatus":
+                response = {success: true, ...await currentCloudStatus()};
+                break;
+            case "clouddevices":
+                {
+                    const credentials = await getCloudCredentials();
+                    if (!credentials) {
+                        response = {success: true, connected: false};
+                    } else {
+                        response = {success: true, connected: true, ownDeviceId: credentials.deviceId, devices: await cloud.listDevices()};
+                    }
+                }
+                break;
+            case "clouddevicerename":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                {
+                    const credentials = await getCloudCredentials();
+                    if (!credentials) throw new Error("Link a cloud account first");
+                    const name = message.name.trim();
+                    if (!name || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+                        throw new Error("Enter a device name between 1 and 64 characters.");
+                    }
+                    const saved = await cloud.renameDevice(message.deviceId, name);
+                    response = {success: true, name: saved};
+                    broadcastCloudStatus();
+                }
+                break;
+            case "cloudlogout":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                if (!await getCloudCredentials()) throw new Error("No cloud account is linked");
+                await clearCloudCredentials();
+                crypto.clearPairingKey();
+                closeCloudEvents();
+                broadcastCloudStatus();
+                response = {success: true};
                 break;
             case "backupnow":
                 await backupNow();

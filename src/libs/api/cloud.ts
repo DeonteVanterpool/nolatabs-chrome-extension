@@ -2,6 +2,8 @@ import {CloudDevice, CloudLogin, CloudRegistration} from 'src/wasm/crypto/pkg/cr
 import {defaultBaseUrl} from './client';
 import * as crypto from '../handlers/cryptography';
 import type {CloudCredentials} from '../db/storage';
+import type {AccountInfo, DeviceInfo} from './client';
+export type {AccountInfo, DeviceInfo} from './client';
 import {
     ApprovalProof, EnrollmentProof, confirmationCode, createApprovalProof,
     createEnrollmentProof, verifyApprovalProof, verifyEnrollmentProof,
@@ -42,9 +44,11 @@ async function request<T>(
     signer?: SigningDevice,
     bodyOnly = false,
     parseJson = true,
+    method?: string,
 ): Promise<T> {
     const url = new URL(path, defaultBaseUrl);
     const payload = body === undefined ? undefined : JSON.stringify(body);
+    const httpMethod = method ?? (payload === undefined ? 'GET' : 'POST');
     const content = encoder.encode(payload ?? '');
     const headers = new Headers();
     if (payload !== undefined) headers.set('Content-Type', 'application/json');
@@ -60,7 +64,7 @@ async function request<T>(
         headers.set('x-signature', hex(signer.sign(signed, encoder.encode(url.pathname))));
     }
     const response = await fetch(url, {
-        method: payload === undefined ? 'GET' : 'POST',
+        method: httpMethod,
         headers,
         ...(payload === undefined ? {} : {body: payload}),
         cache: 'no-store',
@@ -232,12 +236,63 @@ export async function checkLogin(pending: PendingLogin): Promise<'pending' | 'ap
 
 export type DeviceRequest = {
     request_id: string; device_id: string; public_key: string; created_at: string; expires_at: string;
+    /** Unix seconds when the requesting device signed the request. */
+    requested_at: number;
     enrollment_proof?: EnrollmentProof;
 };
 
 export async function listRequests(): Promise<DeviceRequest[]> {
     return request('/auth/cloud/device-requests', undefined, activeDevice);
 }
+
+/** The account profile reported by the authenticated API. */
+export async function fetchAccount(): Promise<AccountInfo> {
+    const account = await request<AccountInfo>('/auth/me', undefined, activeDevice);
+    if (!validId(account.id) || typeof account.verified !== 'boolean' ||
+        !(account.username === null || typeof account.username === 'string')) {
+        throw new Error('Invalid account response');
+    }
+    return account;
+}
+
+/** Every device on the account, with names defaulting to the device id. */
+export async function listDevices(): Promise<DeviceInfo[]> {
+    const devices = await request<unknown[]>('/devices', undefined, activeDevice);
+    if (!Array.isArray(devices) || devices.some((device) => {
+        const value = device as DeviceInfo;
+        return typeof value !== 'object' || value === null ||
+            !validId(value.device_id) || typeof value.public_key !== 'string' ||
+            typeof value.name !== 'string';
+    })) {
+        throw new Error('Invalid devices response');
+    }
+    return devices as DeviceInfo[];
+}
+
+/** Renames a device on this account and returns the stored name. */
+export async function renameDevice(deviceId: string, name: string): Promise<string> {
+    if (!validId(deviceId)) throw new Error('Invalid device id');
+    const result = await request<{name: unknown}>(
+        `/devices/${encodeURIComponent(deviceId)}/name`, {name}, activeDevice, false, true, 'PUT',
+    );
+    if (typeof result?.name !== 'string') throw new Error('Invalid rename response');
+    return result.name;
+}
+
+/** The cloud state shown in the settings and status UI. */
+export type CloudStatus = {
+    connected: boolean;
+    /** The linked account's (or pending signup's) email address. */
+    email?: string;
+    account?: AccountInfo;
+    devices?: DeviceInfo[];
+    ownDeviceId?: string;
+    requests?: DeviceRequest[];
+    /** A cloud signup is pending; the account is not linked yet. */
+    signupPending?: boolean;
+    /** The pending signup's email address has been verified. */
+    signupVerified?: boolean;
+};
 
 /**
  * Verifies a pending device request against its enrollment proof and the
