@@ -1,6 +1,5 @@
 import React, {useState} from 'react';
 import './Settings.css';
-import {UserSettings} from 'src/models/user';
 import Button from '../../components/Button/Button';
 import {start_checkout} from 'src/libs/api/client';
 import BackupSettings from './BackupSettings';
@@ -10,12 +9,12 @@ import {CloudApproveMessage, CloudEnrollMessage, CloudRequestsMessage, CloudSign
 import type {DeviceRequest} from 'src/libs/api/cloud';
 
 interface Props {
-    handleSave: (arg0: UserSettings) => void | Promise<void>;
+    onClose: () => void;
 }
 
 const tabs = ["Account", "Devices", "Backups", "Preferences", "This device", "Subscription"] as const;
 
-const Settings: React.FC<Props> = ({handleSave}: Props) => {
+const Settings: React.FC<Props> = ({onClose}: Props) => {
     const [tab, setTab] = useState<typeof tabs[number]>("Account");
     const [username, setUsername] = useState("");
     const [email, setEmail] = useState("");
@@ -219,6 +218,9 @@ const Settings: React.FC<Props> = ({handleSave}: Props) => {
             {cloudError && <p role="alert">{cloudError}</p>}
             {cloudMessage && <p role="status">{cloudMessage}</p>}
         </div>
+        <button type="button" className="settings-dismiss" onClick={onClose}>
+            Press <span className="settings-dismiss-key">esc</span> to dismiss
+        </button>
     </div>
 };
 

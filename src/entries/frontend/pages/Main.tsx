@@ -150,6 +150,17 @@ const Main: React.FC<Props> = () => {
         repoNames={repos.map((r) => r.name)} />
 
     const [showSettings, setShowSettings] = useState(false);
+    useEffect(() => {
+        if (!showSettings) return;
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setShowSettings(false);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [showSettings]);
     return (
         <div className="Main">
             <Sidebar
@@ -168,7 +179,7 @@ const Main: React.FC<Props> = () => {
                 </div>
             </div>
             {showSettings && <div className="settings-modal">
-                <Settings handleSave={() => {
+                <Settings onClose={() => {
                     setShowSettings(false);
                 }} />
             </div>}
