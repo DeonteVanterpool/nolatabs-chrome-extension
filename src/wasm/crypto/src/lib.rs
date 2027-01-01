@@ -18,6 +18,7 @@ static PASSWORD_HASHER: Lazy<Argon2<'static>> = Lazy::new(|| Argon2::default());
 
 pub mod backup;
 pub mod mls;
+pub mod pairing;
 pub mod password_auth;
 mod mls_helpers;
 
@@ -94,6 +95,7 @@ pub fn logged_in() -> bool {
 pub fn log_out() -> Result<(), JsError> {
     let result = mls::clear_mls().map_err(JsError::from);
     backup::clear_backup_key();
+    pairing::clear_pairing_key();
     unsafe {
         AES_CIPHER = None;
         KEK_BUF.zeroize();

@@ -2,6 +2,10 @@ import {CloudDevice, CloudLogin, CloudRegistration} from 'src/wasm/crypto/pkg/cr
 import {defaultBaseUrl} from './client';
 import * as crypto from '../handlers/cryptography';
 import type {CloudCredentials} from '../db/storage';
+import {
+    ApprovalProof, EnrollmentProof, confirmationCode, createApprovalProof,
+    createEnrollmentProof, verifyApprovalProof, verifyEnrollmentProof,
+} from '../handlers/device_authorization';
 
 type SigningDevice = {
     public_key(): Uint8Array;
@@ -122,7 +126,10 @@ export type PendingLogin = {
     credentials: CloudCredentials;
     requestId?: string;
     code?: string;
-    approvalMethods?: ('existing_device' | 'email')[];
+    approvalMethods?: 'existing_device'[];
+    enrollmentProof?: EnrollmentProof;
+    /** The origin device's verified approval proof, persisted once approved. */
+    approval?: ApprovalProof;
 };
 
 export async function startLogin(email: string, password: Uint8Array, existing?: CloudCredentials): Promise<PendingLogin> {
@@ -158,20 +165,39 @@ export async function startLogin(email: string, password: Uint8Array, existing?:
             email, accountId: finish.user_id, deviceId: existing?.deviceId ?? crypto.uuid(), accountSalt,
             deviceSalt, publicKey: device.public_key(),
         };
+        // The pairing key authenticates device authorizations end to end; the
+        // server never sees it.
+        crypto.setPairingKey(password, accountSalt);
+        const enrollmentProof = createEnrollmentProof(
+            credentials.accountId, credentials.deviceId, device.public_key(),
+            (message, context) => device!.sign(message, context),
+        );
         const session = await request<{
             status: 'authenticated' | 'approval_required'; user_id?: string; device_id?: string; request_id?: string;
-            code?: string; approval_methods?: ('existing_device' | 'email')[];
-        }>('/auth/cloud/session', {proof_token: finish.proof_token, device_id: credentials.deviceId}, device);
-        if (session.status === 'authenticated' && session.user_id === credentials.accountId && validId(session.device_id)) {
+            approval_methods?: ('existing_device' | 'email')[];
+        }>('/auth/cloud/session', {
+            proof_token: finish.proof_token, device_id: credentials.deviceId, enrollment_proof: enrollmentProof,
+        }, device);
+        if (session.status === 'authenticated') {
+            // Only the device that locally created the signup may accept the
+            // server's word; a fresh login never does.
+            if (!existing || session.user_id !== credentials.accountId || !validId(session.device_id)) {
+                throw new Error('Invalid cloud session response');
+            }
             credentials.deviceId = session.device_id;
         } else if (session.status !== 'approval_required' || !validId(session.request_id) ||
-            !/^\d{6}$/.test(session.code ?? '') || !Array.isArray(session.approval_methods) ||
-            session.approval_methods.some(method => method !== 'existing_device' && method !== 'email')) {
+            !Array.isArray(session.approval_methods) ||
+            session.approval_methods.some(method => method !== 'existing_device')) {
             throw new Error('Invalid cloud session response');
+        } else if (!session.approval_methods.includes('existing_device')) {
+            throw new Error('No approved device is available to approve this login');
         }
-        const pending = {
-            device, credentials, requestId: session.request_id, code: session.code,
-            approvalMethods: session.approval_methods,
+        const pending: PendingLogin = {
+            device, credentials,
+            requestId: session.request_id,
+            code: session.status === 'approval_required' ? confirmationCode(enrollmentProof) : undefined,
+            approvalMethods: session.approval_methods as 'existing_device'[] | undefined,
+            enrollmentProof,
         };
         device = undefined;
         return pending;
@@ -182,8 +208,8 @@ export async function startLogin(email: string, password: Uint8Array, existing?:
 }
 
 export async function checkLogin(pending: PendingLogin): Promise<'pending' | 'approved'> {
-    if (!pending.requestId) return 'approved';
-    const status = await request<{status: string; user_id?: string; device_id?: string}>(
+    if (!pending.requestId || !pending.enrollmentProof) return 'approved';
+    const status = await request<{status: string; user_id?: string; device_id?: string; approval_proof?: unknown}>(
         '/auth/cloud/request-status', {request_id: pending.requestId}, pending.device,
     );
     if (status.status === 'pending') return 'pending';
@@ -191,24 +217,59 @@ export async function checkLogin(pending: PendingLogin): Promise<'pending' | 'ap
         status.device_id !== pending.credentials.deviceId) {
         throw new Error(`Device request ${status.status}`);
     }
+    // The server's word is not enough: the approval must carry the origin
+    // device's signature and pairing MAC over this exact enrollment.
+    await verifyApprovalProof(status.approval_proof, {
+        accountId: pending.credentials.accountId,
+        requestId: pending.requestId,
+        enrollmentProof: pending.enrollmentProof,
+        ownPublicKey: hex(pending.credentials.publicKey),
+        ownDeviceId: pending.credentials.deviceId,
+    });
+    pending.approval = status.approval_proof as ApprovalProof;
     return 'approved';
-}
-
-export async function recover(pending: PendingLogin): Promise<void> {
-    if (!pending.requestId) throw new Error('No pending device request');
-    await request('/auth/cloud/recovery/start', {request_id: pending.requestId}, pending.device);
 }
 
 export type DeviceRequest = {
     request_id: string; device_id: string; public_key: string; created_at: string; expires_at: string;
+    enrollment_proof?: EnrollmentProof;
 };
 
 export async function listRequests(): Promise<DeviceRequest[]> {
     return request('/auth/cloud/device-requests', undefined, activeDevice);
 }
 
-export async function approve(requestId: string, code: string): Promise<void> {
-    await request(`/auth/cloud/device-requests/${encodeURIComponent(requestId)}/approve`, {code}, activeDevice);
+/**
+ * Verifies a pending device request against its enrollment proof and the
+ * account's pairing key. Unverifiable requests are never shown or approved.
+ */
+export async function verifyDeviceRequest(request: DeviceRequest, accountId: string): Promise<DeviceRequest> {
+    if (!validId(request.request_id) || !validId(request.device_id) ||
+        typeof request.public_key !== 'string' || !request.enrollment_proof) {
+        throw new Error('Invalid device request');
+    }
+    const enrollment = verifyEnrollmentProof(request.enrollment_proof, accountId);
+    if (enrollment.device_id !== request.device_id ||
+        enrollment.public_key.toLowerCase() !== request.public_key.toLowerCase()) {
+        throw new Error('Device request fields do not match its proof');
+    }
+    return request;
+}
+
+/**
+ * Approves a verified device request: checks the out-of-band confirmation
+ * code, then sends an approval proof signed and MACed by this device.
+ */
+export async function approve(deviceRequest: DeviceRequest, code: string, credentials: CloudCredentials): Promise<void> {
+    const verified = await verifyDeviceRequest(deviceRequest, credentials.accountId);
+    if (!verified.enrollment_proof) throw new Error('Device request proof is missing');
+    if (!/^\d{6}$/.test(code)) throw new Error('Enter the 6-digit confirmation code');
+    if (code !== confirmationCode(verified.enrollment_proof)) {
+        throw new Error('The confirmation code does not match this device request');
+    }
+    const proof = await createApprovalProof(credentials, verified.request_id, verified.enrollment_proof);
+    await request(`/auth/cloud/device-requests/${encodeURIComponent(verified.request_id)}/approve`,
+        {approval_proof: proof}, activeDevice);
 }
 
 export function errorMessage(error: unknown): string {
@@ -223,7 +284,7 @@ export function errorMessage(error: unknown): string {
             rate_limited: 'Too many attempts. Please try again later.',
             verifier_exists: 'Cloud login is already enabled for this account.',
             cloud_auth_unavailable: 'Cloud login is not configured on the server.',
-            recovery_unavailable: 'Email recovery is not available.',
+            invalid_proof: 'The device authorization proof could not be verified.',
         };
         return messages[error.code] ?? `Cloud request failed: ${error.code}`;
     }

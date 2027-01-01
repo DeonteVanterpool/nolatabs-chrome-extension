@@ -21,6 +21,7 @@ argon2 = "0.5.3"
 opaque-ke = { version = "=4.0.1", features = ["argon2"] }
 rand = "0.8.5"
 sha2 = "0.10.9"
+hmac = "0.12"
 zeroize = "1.9.0"
 once_cell = "1.21.4"
 aes-gcm = "0.11.0"

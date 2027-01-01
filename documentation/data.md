@@ -26,7 +26,7 @@ the extension code.
 | --- | --- | --- |
 | Cloud signup | Username, email, account UUID, device UUID, account salt, device public key, timestamp, OPAQUE registration messages | No (the password itself is protected by OPAQUE and is never sent) |
 | Enable cloud login for an existing account | OPAQUE registration messages, device public key/timestamp/signature | No |
-| Cloud login, device approval, and recovery | Email, OPAQUE login messages, proof token, device/request IDs, 6-digit approval code, device public key/signature | No |
+| Cloud login and device approval | Email, OPAQUE login messages, proof token, device/request IDs, enrollment/approval transcripts with device signatures and pairing-key MACs | No (the password, pairing key, and 6-digit confirmation code are never sent) |
 | Account preferences and backup schedule | Settings JSON | No |
 | Subscription checkout | `months`, `subscription_type` | No |
 | Encrypted backups (v2) | AES-256-GCM ciphertext of local database, window state, and extension storage (including the 6-digit backup code); plus backup ID, parent ID, part count, part index | **Yes**, for backup contents; metadata is not encrypted |
@@ -98,7 +98,7 @@ These are implemented in `src/libs/api/cloud.ts` and
   device (`Authorization` plus `x-signature`).
 - No username or email is included.
 
-### Login and device approval (`/auth/cloud/login/*`, `/auth/cloud/session`, `/auth/cloud/request-status`, `/auth/cloud/recovery/start`)
+### Login and device approval (`/auth/cloud/login/*`, `/auth/cloud/session`, `/auth/cloud/request-status`)
 
 - `POST /auth/cloud/login/start` sends
   `{ email, credential_request: <hex OPAQUE login request> }`. Unsigned. The
@@ -106,15 +106,40 @@ These are implemented in `src/libs/api/cloud.ts` and
 - `POST /auth/cloud/login/finish` sends
   `{ login_id, credential_finalization: <hex OPAQUE finalization> }`. Unsigned.
   The server returns `proof_token`, `user_id`, and `account_salt`.
-- `POST /auth/cloud/session` sends `{ proof_token, device_id }`, signed with
-  the device key derived from the password and salts. The `Authorization`
-  header includes the device public key and timestamp. If approval is needed,
-  the response includes a `request_id`, 6-digit approval code, and approval
-  methods.
+- The client derives the device key and the device-pairing key
+  (`granolatabs-pairing-v1` Argon2id over the password and account salt) and
+  builds an enrollment proof for this device:
+  `{ enrollment: {version, account_id, device_id, public_key, nonce, issued_at,
+  expires_at}, signature, mac }`. `signature` is the new device's ML-DSA-87
+  signature and `mac` is an HMAC-SHA-256 with the pairing key over the
+  canonical transcript (see below). The pairing key never leaves WASM.
+- `POST /auth/cloud/session` sends `{ proof_token, device_id, enrollment_proof }`,
+  signed with the device key derived from the password and salts. If the device
+  is registered it returns `{status: "authenticated", user_id, device_id}` —
+  accepted only for the device that locally created the pending signup. A fresh
+  login always requires approval. Otherwise it returns
+  `{status: "approval_required", request_id, expires_in, approval_methods}` with
+  the only method being `existing_device` (empty when the account has no active
+  device).
 - `POST /auth/cloud/request-status` sends `{ request_id }`, signed with the same
-  candidate device key.
-- `POST /auth/cloud/recovery/start` sends `{ request_id }`, signed with the
-  candidate device key.
+  candidate device key. When approved it returns `user_id`, `device_id`, and the
+  origin device's `approval_proof`
+  (`{ approval: {version, account_id, request_id, enrollment_hash,
+  origin_device_id, origin_public_key, nonce, issued_at, expires_at}, signature,
+  mac }`). The new device verifies the signature, the pairing MAC, the request
+  binding, and the timestamps before accepting the device as authorized. A bare
+  `"approved"` response from the server is never trusted.
+
+Canonical transcript encoding (shared with the backend): each field is a
+big-endian `u32` byte length followed by the field bytes, in the order listed,
+with the domain tag (`granolatabs-enrollment-v1` or
+`granolatabs-origin-approval-v1`) first and timestamps as 64-bit big-endian
+seconds. Signatures use the ML-DSA-87 context
+`granolatabs-device-authorization-v1`.
+
+The six-digit confirmation code is derived locally from the pairing key and the
+enrollment transcript; the new device shows it and the existing device verifies
+what the user enters. It is never sent to the server.
 
 All of these payloads are **not** application-layer encrypted.
 
@@ -122,10 +147,19 @@ All of these payloads are **not** application-layer encrypted.
 
 - `GET /auth/cloud/device-requests` sends no body; it is signed with the active
   device (`Authorization` header). The response lists pending requests
-  including request ID, device ID, public key, and timestamps.
-- `POST /auth/cloud/device-requests/:requestId/approve` sends `{ code }` with
-  the request ID in the URL path, signed with the active device. The 6-digit
-  code is plaintext over TLS.
+  including request ID, device ID, public key, timestamps, and the new device's
+  `enrollment_proof`. Before a request is shown or approved, the extension
+  re-verifies the enrollment signature and pairing MAC; requests the server
+  invented or altered are dropped and never approved.
+- `POST /auth/cloud/device-requests/:requestId/approve` sends
+  `{ approval_proof }` with the request ID in the URL path, signed with the
+  active device. The approval proof is signed by the active device key and
+  MACed with the pairing key over the approval transcript; the server can only
+  relay it.
+
+Email recovery has been removed: `/auth/cloud/recovery/start` and
+`/auth/cloud/recovery/confirm` return 410. The server cannot authorize a device
+on its own.
 
 ### Other auth/account endpoints defined in the API client
 
@@ -274,8 +308,11 @@ cannot decrypt it without the password-derived backup key.
 
 ## Data that is never sent to the server
 
-- The local password, derived master key, backup key, private device signing
-  key, and the plaintext backup code (only its encrypted backup copy is sent).
+- The local password, derived master key, backup key, device-pairing key, and
+  private device signing key. The pairing key authenticates device
+  authorizations end to end; only its signatures and MACs are sent.
+- The six-digit device confirmation code and the plaintext backup code (only
+  its encrypted backup copy is sent).
 - Plaintext tab URLs/titles, repository history, commit messages, or other
   local database contents, except as ciphertext inside a backup.
 - Local device settings are not sent to the account settings endpoint; they are
@@ -283,17 +320,28 @@ cannot decrypt it without the password-derived backup key.
 - No data from purely local features is transmitted unless a backup is
   uploaded.
 
+The server also cannot authorize a device: enrollment requests and approvals
+carry device signatures and pairing-key MACs that the devices verify
+themselves. The server can relay or discard them, but cannot forge them.
+Offline password guessing from a captured proof remains possible, exactly as
+with an encrypted backup.
+
 ## Relevant code
 
 - `src/libs/api/client.ts` — REST endpoints, request signing, base URL.
-- `src/libs/api/cloud.ts` — OPAQUE signup/login, device approval/recovery.
+- `src/libs/api/cloud.ts` — OPAQUE signup/login, device approval.
+- `src/libs/handlers/device_authorization.ts` — canonical enrollment/approval
+  transcripts, proof creation and verification, confirmation codes.
 - `src/libs/handlers/backup.ts` — backup collection, chunking, upload, sync.
 - `src/libs/handlers/backup_code.ts` — six-digit backup code generation,
   persistence, and rotation.
 - `src/libs/handlers/backup_restore.ts` — backup download/decryption.
 - `src/wasm/crypto/src/backup.rs` — backup key derivation and AES-256-GCM.
+- `src/wasm/crypto/src/pairing.rs` — pairing key derivation, HMAC, and
+  confirmation codes.
 - `src/wasm/crypto/src/password_auth.rs` — OPAQUE registration/login.
-- `src/wasm/crypto/src/mls.rs` — device key derivation, ML-DSA-87 signing.
+- `src/wasm/crypto/src/mls.rs` — device key derivation, ML-DSA-87 signing and
+  verification.
 - `src/libs/db/storage.ts`, `src/libs/db/state.ts` — databases included in
   backups.
 - `src/entries/background/index.ts` — cloud flows and scheduled backups.

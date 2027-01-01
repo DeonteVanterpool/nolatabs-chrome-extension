@@ -198,7 +198,7 @@ const Settings: React.FC<Props> = ({onClose}: Props) => {
                     <select value={requestId} onChange={(event) => setRequestId(event.target.value)} required>
                         <option value="">Select a device</option>
                         {requests.map(request => <option key={request.request_id} value={request.request_id}>
-                            {request.device_id} (expires {new Date(request.expires_at).toLocaleString()})
+                            {request.device_id} · key {request.public_key.slice(0, 12)}… (expires {new Date(request.expires_at).toLocaleString()})
                         </option>)}
                     </select>
                 </label>

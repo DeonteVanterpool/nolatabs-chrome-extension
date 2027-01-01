@@ -15,7 +15,7 @@
 
 use crate::mls_helpers;
 use aes_gcm::{Nonce, aead::Aead};
-use ml_dsa::{ExpandedSigningKey, Keypair, MlDsa87, Seed, SigningKey};
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, Keypair, MlDsa87, Seed, Signature, SigningKey, VerifyingKey};
 use openmls::key_packages::KeyPackage as OpenMlsKeyPackage;
 use openmls::prelude::tls_codec::Serialize as SerializeOpenMLS;
 use openmls::prelude::*;
@@ -385,6 +385,27 @@ pub fn sign_with_context(message: &[u8], context: &[u8]) -> Result<Vec<u8>, JsEr
         let credentials = c_ref.as_ref().ok_or(mls_helpers::MlsError::NoCredentials)?;
         sign_keypair_with_context(&credentials.skp, message, context)
     })
+}
+
+/// Verifies an ML-DSA-87 signature over a message with a context. Used to
+/// check device signatures on end-to-end authorization transcripts.
+#[wasm_bindgen]
+pub fn verify_device_signature(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> Result<bool, JsError> {
+    let encoded_key: &EncodedVerifyingKey<MlDsa87> = public_key
+        .try_into()
+        .map_err(|_| JsError::new("Invalid device public key"))?;
+    let encoded_signature: &EncodedSignature<MlDsa87> = signature
+        .try_into()
+        .map_err(|_| JsError::new("Invalid device signature"))?;
+    let verifying_key = VerifyingKey::<MlDsa87>::decode(encoded_key);
+    let signature = Signature::<MlDsa87>::decode(encoded_signature)
+        .ok_or_else(|| JsError::new("Invalid device signature"))?;
+    Ok(verifying_key.verify_with_context(message, context, &signature))
 }
 
 #[cfg(test)]

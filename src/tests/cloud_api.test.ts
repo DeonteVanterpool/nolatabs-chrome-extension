@@ -19,6 +19,11 @@ const deviceId = '00000000-0000-4000-8000-000000000002';
 const newDeviceId = '00000000-0000-4000-8000-000000000003';
 const requestId = '00000000-0000-4000-8000-000000000004';
 const proofToken = 'aa'.repeat(32);
+const enrollmentProof = {enrollment: {version: 1 as const, account_id: accountId, device_id: newDeviceId,
+    public_key: 'ab', nonce: 'cd', issued_at: 100, expires_at: 700}, signature: 'sig', mac: 'mac'};
+const approvalProof = {approval: {version: 1 as const, account_id: accountId, request_id: requestId,
+    enrollment_hash: 'hash', origin_device_id: deviceId, origin_public_key: 'ef', nonce: '01',
+    issued_at: 200, expires_at: 800}, signature: 'apsig', mac: 'apmac'};
 
 jest.mock('src/wasm/crypto/pkg/crypto.js', () => ({
     CloudDevice: jest.fn().mockImplementation(() => makeDevice()),
@@ -31,11 +36,23 @@ jest.mock('../libs/handlers/cryptography', () => ({
     uuid: () => newDeviceId,
     public_key: () => new Uint8Array([0xef]),
     sign_message: (message: Uint8Array, context: Uint8Array) => sign(message, context),
+    setPairingKey: jest.fn(),
+}));
+jest.mock('../libs/handlers/device_authorization', () => ({
+    createEnrollmentProof: jest.fn(() => enrollmentProof),
+    confirmationCode: jest.fn(() => '012345'),
+    verifyApprovalProof: jest.fn(async () => undefined),
+    verifyEnrollmentProof: jest.fn((proof: unknown) => (proof as {enrollment: unknown}).enrollment),
+    verifyDeviceRequest: jest.fn(async (request: unknown) => request),
+    createApprovalProof: jest.fn(async () => approvalProof),
 }));
 jest.mock('true-myth/result', () => ({
     err: (error: unknown) => ({isErr: true, error}),
     ok: (value: unknown) => ({isOk: true, value}),
 }));
+
+const crypto = jest.requireMock('../libs/handlers/cryptography');
+const authorization = jest.requireMock('../libs/handlers/device_authorization');
 
 const credentials: CloudCredentials = {
     accountId, deviceId, email: 'person@example.test',
@@ -52,6 +69,11 @@ function reply(value: unknown, status = 200): Response {
 beforeEach(() => {
     jest.clearAllMocks();
     global.fetch = jest.fn();
+    authorization.createEnrollmentProof.mockReturnValue(enrollmentProof);
+    authorization.confirmationCode.mockReturnValue('012345');
+    authorization.verifyApprovalProof.mockResolvedValue(undefined);
+    authorization.verifyDeviceRequest.mockImplementation(async (request: unknown) => request);
+    authorization.createApprovalProof.mockResolvedValue(approvalProof);
 });
 
 test('signup signs the exact body using the candidate device and never activates it', async () => {
@@ -71,52 +93,111 @@ test('signup signs the exact body using the candidate device and never activates
     expect(freeRegistration).toHaveBeenCalledTimes(1);
 });
 
-test('password login binds session, status and recovery to the candidate key', async () => {
+test('password login sends an end-to-end enrollment proof and derives the code locally', async () => {
     const fetch = global.fetch as jest.Mock;
     fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
     fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
-    fetch.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, code: '012345', approval_methods: ['existing_device', 'email']}));
-    fetch.mockResolvedValueOnce(reply({status: 'pending'}));
-    fetch.mockResolvedValueOnce(reply({status: 'email_sent'}));
-    fetch.mockResolvedValueOnce(reply({status: 'approved', user_id: accountId, device_id: newDeviceId}));
+    fetch.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, approval_methods: ['existing_device']}));
     const pending = await cloud.startLogin('person@example.test', new Uint8Array([9]));
+    const [url, options] = fetch.mock.calls[2] as [URL, RequestInit];
+    expect(url.pathname).toBe('/auth/cloud/session');
+    expect(JSON.parse(options.body as string)).toEqual({
+        proof_token: proofToken, device_id: newDeviceId, enrollment_proof: enrollmentProof,
+    });
+    expect(crypto.setPairingKey).toHaveBeenCalledWith(new Uint8Array([9]), new Uint8Array(16).fill(1));
+    expect(authorization.createEnrollmentProof).toHaveBeenCalled();
+    expect(authorization.confirmationCode).toHaveBeenCalledWith(enrollmentProof);
     expect(pending.code).toBe('012345');
-    expect(await cloud.checkLogin(pending)).toBe('pending');
-    await cloud.recover(pending);
-    expect(await cloud.checkLogin(pending)).toBe('approved');
-    for (const index of [2, 3, 4, 5]) {
-        const [url, options] = fetch.mock.calls[index] as [URL, RequestInit];
-        const headers = new Headers(options.headers);
-        expect(JSON.parse(headers.get('Authorization')!).public_key).toBe('ab');
-        expect(headers.get('x-signature')).toBe('cd');
-        expect(sign).toHaveBeenCalledWith(expect.any(Uint8Array), new TextEncoder().encode(url.pathname));
-    }
+    expect(pending.requestId).toBe(requestId);
+    expect(pending.enrollmentProof).toBe(enrollmentProof);
     expect(freeLogin).toHaveBeenCalledTimes(1);
     pending.device.free();
 });
 
-test('rejects approval for a different account and frees state on login errors', async () => {
+test('a fresh login refuses the server word that the device is already authenticated', async () => {
     const fetch = global.fetch as jest.Mock;
     fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
     fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
-    fetch.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, code: '012345', approval_methods: ['existing_device']}));
-    fetch.mockResolvedValueOnce(reply({status: 'approved', user_id: 'other', device_id: newDeviceId}));
-    const pending = await cloud.startLogin('person@example.test', new Uint8Array([9]));
-    await expect(cloud.checkLogin(pending)).rejects.toThrow('Device request approved');
-    pending.device.free();
-
-    fetch.mockResolvedValueOnce(reply({error: 'invalid_credentials'}, 401));
-    await expect(cloud.startLogin('person@example.test', new Uint8Array([9]))).rejects.toThrow('invalid_credentials');
-    expect(freeLogin).toHaveBeenCalledTimes(2);
+    fetch.mockResolvedValueOnce(reply({status: 'authenticated', user_id: accountId, device_id: newDeviceId}));
+    await expect(cloud.startLogin('person@example.test', new Uint8Array([9])))
+        .rejects.toThrow('Invalid cloud session response');
+    expect(freeDevice).toHaveBeenCalledTimes(1);
 });
 
-test('approval targets the selected device request and signs its exact path', async () => {
+test('the signup device accepts an authenticated session but a stranger may not', async () => {
     const fetch = global.fetch as jest.Mock;
+    fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
+    fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
+    fetch.mockResolvedValueOnce(reply({status: 'authenticated', user_id: newDeviceId, device_id: deviceId}));
+    await expect(cloud.startLogin(credentials.email, new Uint8Array([9]), credentials))
+        .rejects.toThrow('Invalid cloud session response');
+
+    fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
+    fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
+    fetch.mockResolvedValueOnce(reply({status: 'authenticated', user_id: accountId, device_id: deviceId}));
+    const pending = await cloud.startLogin(credentials.email, new Uint8Array([9]), credentials);
+    expect(pending.requestId).toBeUndefined();
+    expect(pending.credentials.deviceId).toBe(deviceId);
+    pending.device.free();
+});
+
+test('refuses an approval path without an existing device', async () => {
+    const fetch = global.fetch as jest.Mock;
+    fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
+    fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
+    fetch.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, approval_methods: []}));
+    await expect(cloud.startLogin('person@example.test', new Uint8Array([9])))
+        .rejects.toThrow('No approved device is available to approve this login');
+    expect(freeDevice).toHaveBeenCalledTimes(1);
+});
+
+test('approval status is only accepted with a verified end-to-end approval proof', async () => {
+    const fetch = global.fetch as jest.Mock;
+    fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
+    fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
+    fetch.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, approval_methods: ['existing_device']}));
+    const pending = await cloud.startLogin('person@example.test', new Uint8Array([9]));
+
+    fetch.mockResolvedValueOnce(reply({status: 'pending'}));
+    expect(await cloud.checkLogin(pending)).toBe('pending');
+
+    fetch.mockResolvedValueOnce(reply({status: 'approved', user_id: accountId, device_id: newDeviceId, approval_proof: approvalProof}));
+    expect(await cloud.checkLogin(pending)).toBe('approved');
+    expect(authorization.verifyApprovalProof).toHaveBeenCalledWith(approvalProof, {
+        accountId, requestId, enrollmentProof, ownPublicKey: 'ab', ownDeviceId: newDeviceId,
+    });
+    expect(pending.approval).toEqual(approvalProof);
+    pending.device.free();
+
+    // A server-only "approved" without a verifiable proof is rejected.
+    authorization.verifyApprovalProof.mockRejectedValue(new Error('Device approval proof is missing'));
+    const fetch2 = global.fetch as jest.Mock;
+    fetch2.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
+    fetch2.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
+    fetch2.mockResolvedValueOnce(reply({status: 'approval_required', request_id: requestId, approval_methods: ['existing_device']}));
+    fetch2.mockResolvedValueOnce(reply({status: 'approved', user_id: accountId, device_id: newDeviceId, approval_proof: null}));
+    const forged = await cloud.startLogin('person@example.test', new Uint8Array([9]));
+    await expect(cloud.checkLogin(forged)).rejects.toThrow('Device approval proof is missing');
+    forged.device.free();
+});
+
+test('approval checks the confirmation code and sends an approval proof', async () => {
+    const fetch = global.fetch as jest.Mock;
+    const request = {
+        request_id: requestId, device_id: newDeviceId, public_key: 'ab',
+        created_at: '2027-01-01T00:00:00Z', expires_at: '2027-01-01T00:10:00Z',
+        enrollment_proof: enrollmentProof,
+    };
+    await expect(cloud.approve(request, '999999', credentials)).rejects.toThrow('confirmation code');
+    expect(authorization.createApprovalProof).not.toHaveBeenCalled();
+
     fetch.mockResolvedValueOnce(reply({status: 'approved'}));
-    await cloud.approve('request-id', '012345');
+    await cloud.approve(request, '012345', credentials);
+    expect(authorization.confirmationCode).toHaveBeenCalledWith(enrollmentProof);
+    expect(authorization.createApprovalProof).toHaveBeenCalledWith(credentials, requestId, enrollmentProof);
     const [url, options] = fetch.mock.calls[0] as [URL, RequestInit];
-    expect(url.pathname).toBe('/auth/cloud/device-requests/request-id/approve');
-    expect(JSON.parse(options.body as string)).toEqual({code: '012345'});
+    expect(url.pathname).toBe(`/auth/cloud/device-requests/${requestId}/approve`);
+    expect(JSON.parse(options.body as string)).toEqual({approval_proof: approvalProof});
     expect(JSON.parse(new Headers(options.headers).get('Authorization')!).public_key).toBe('ef');
     const [signed, context] = sign.mock.calls[0];
     expect(signed.slice(8)).toEqual(new TextEncoder().encode(options.body as string));
@@ -153,16 +234,6 @@ test('does not link a provisional signup to a different account', async () => {
         .rejects.toThrow('The pending signup does not match this account');
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(freeLogin).toHaveBeenCalledTimes(1);
-});
-
-test('rejects an authenticated session for a different account', async () => {
-    const fetch = global.fetch as jest.Mock;
-    fetch.mockResolvedValueOnce(reply({login_id: 'login', credential_response: 'aa'}));
-    fetch.mockResolvedValueOnce(reply({proof_token: proofToken, user_id: accountId, account_salt: Array(16).fill(1)}));
-    fetch.mockResolvedValueOnce(reply({status: 'authenticated', user_id: newDeviceId, device_id: deviceId}));
-    await expect(cloud.startLogin(credentials.email, new Uint8Array([9])))
-        .rejects.toThrow('Invalid cloud session response');
-    expect(freeDevice).toHaveBeenCalledTimes(1);
 });
 
 test('frees login state and never creates a device when password proof fails', async () => {

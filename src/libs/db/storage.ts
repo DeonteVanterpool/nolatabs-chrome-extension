@@ -8,6 +8,7 @@ import {Unit} from 'true-myth';
 import {migrateLegacyDatabase, MigrationDecision} from 'src/libs/db/migrate_legacy_database';
 import {parseDeviceSettings, parseRepositoryData, previewRepositories, restoreRepositories} from 'src/libs/db/restore_repositories';
 import type {BackupSections} from 'src/libs/handlers/backup_restore';
+import type {ApprovalProof} from 'src/libs/handlers/device_authorization';
 
 interface UserInfo {
     username: string,
@@ -31,6 +32,13 @@ export interface CloudCredentials {
     accountSalt: Uint8Array;
     deviceSalt: Uint8Array;
     publicKey: Uint8Array;
+    /**
+     * The origin device's end-to-end approval proof, verified locally when
+     * this device was added to the account. First devices (created by signup)
+     * have none. Persisted so a returning device can recognize its prior
+     * authorization without trusting the server.
+     */
+    approval?: ApprovalProof;
 }
 
 export interface MlsSnapshot {

@@ -3,7 +3,7 @@ import LogoIcon from 'src/assets/img/logo.svg';
 import BackIcon from 'src/assets/img/back-arrow.svg';
 import Button from "../../components/Button/Button";
 import {WelcomeForm} from "./Welcome";
-import {CloudLoginCancelMessage, CloudLoginCheckMessage, CloudLoginMessage, CloudRecoveryMessage} from "src/models/messages";
+import {CloudLoginCancelMessage, CloudLoginCheckMessage, CloudLoginMessage} from "src/models/messages";
 
 type Option = "welcome" | "commandStyle";
 
@@ -19,7 +19,7 @@ type LoginResponse = {
     status?: "approved" | "pending";
     code?: string;
     deviceId?: string;
-    approvalMethods?: ('existing_device' | 'email')[];
+    approvalMethods?: 'existing_device'[];
 };
 
 const CloudLoginStep: React.FC<Props> = ({select, form, setform}) => {
@@ -28,10 +28,9 @@ const CloudLoginStep: React.FC<Props> = ({select, form, setform}) => {
     const [password, setPassword] = useState("");
     const [code, setCode] = useState("");
     const [deviceId, setDeviceId] = useState("");
-    const [approvalMethods, setApprovalMethods] = useState<('existing_device' | 'email')[]>([]);
+    const [approvalMethods, setApprovalMethods] = useState<'existing_device'[]>([]);
     const [pending, setPending] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [notice, setNotice] = useState("");
 
     const handleResponse = (response: LoginResponse) => {
         if (!response.success) {
@@ -80,22 +79,6 @@ const CloudLoginStep: React.FC<Props> = ({select, form, setform}) => {
         }
     };
 
-    const startRecovery = async () => {
-        setBusy(true);
-        setError("");
-        try {
-            const response: {success: boolean; error?: string} = await chrome.runtime.sendMessage({
-                kind: "cloudrecovery"
-            } satisfies CloudRecoveryMessage);
-            if (!response.success) setError(response.error || "Could not start recovery.");
-            else setNotice("A recovery link has been sent to your verified email. Completing recovery signs out all other devices.");
-        } catch {
-            setError("Could not start recovery.");
-        } finally {
-            setBusy(false);
-        }
-    };
-
     const goBack = async () => {
         if (busy) return;
         if (pending) {
@@ -131,12 +114,10 @@ const CloudLoginStep: React.FC<Props> = ({select, form, setform}) => {
                 <p>Device approval code: <strong>{code}</strong></p>
                 <p>Device ID: {deviceId}</p>
                 {approvalMethods.includes("existing_device") && <p>Enter this code on an approved device.</p>}
-                {approvalMethods.length === 0 && <p>No approval method is currently available. Contact support for manual recovery.</p>}
+                {approvalMethods.length === 0 && <p>No approved device is available to authorize this login.</p>}
                 <button type="button" disabled={busy} onClick={checkApproval}>Check approval</button>
-                {approvalMethods.includes("email") && <button type="button" disabled={busy} onClick={startRecovery}>Recover with verified email</button>}
             </div>}
             {error && <p role="alert">{error}</p>}
-            {notice && <p role="status">{notice}</p>}
             <div className="back-button">
                 <Button onClick={goBack} variant="borderless" icon={<BackIcon />} label="Back" />
             </div>

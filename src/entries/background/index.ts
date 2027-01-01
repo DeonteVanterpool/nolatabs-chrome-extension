@@ -4,6 +4,7 @@ import * as unix from "src/libs/handlers/unix";
 import * as user from "src/libs/handlers/user";
 import {openWelcomePage, watchDuplicateTabs} from "src/libs/handlers/welcome";
 import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPendingCloudSignup, setPendingCloudSignup, setCloudCredentials, hasUser} from "src/libs/db/storage";
+import type {CloudCredentials} from "src/libs/db/storage";
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
@@ -56,10 +57,13 @@ chrome.tabs.onDetached.addListener(() => noteTabChange());
 chrome.tabs.onAttached.addListener(() => noteTabChange());
 chrome.tabs.onReplaced.addListener(() => noteTabChange());
 
-/** The password is only available while unlocking, so the backup key is derived then. */
+/** The password is only available while unlocking, so the backup and pairing keys are derived then. */
 async function unlockBackups(password: Uint8Array): Promise<void> {
     const credentials = await getCloudCredentials();
-    if (credentials) crypto.setBackupKey(password, credentials.accountSalt);
+    if (credentials) {
+        crypto.setBackupKey(password, credentials.accountSalt);
+        crypto.setPairingKey(password, credentials.accountSalt);
+    }
 }
 
 chrome.windows.onCreated.addListener(async (window) => {
@@ -87,6 +91,7 @@ let pendingCloudLogin: cloud.PendingLogin | undefined;
 
 function clearPendingCloudLogin() {
     pendingCloudLogin?.device.free();
+    crypto.clearPairingKey();
     pendingCloudLogin = undefined;
 }
 
@@ -226,6 +231,7 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                 }
                 const passwordSalt = crypto.generateSalt();
                 const newPassword = crypto.encode(message.password);
+                let cloudCredentials: CloudCredentials | undefined;
                 try {
                     if (message.cloud) {
                         if (!pendingCloudLogin || await cloud.checkLogin(pendingCloudLogin) !== "approved") {
@@ -240,13 +246,16 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                             verify.free();
                         }
                         pendingCloudLogin.device.activate(crypto.encode(pendingCloudLogin.credentials.email));
+                        cloudCredentials = pendingCloudLogin.approval
+                            ? {...pendingCloudLogin.credentials, approval: pendingCloudLogin.approval}
+                            : pendingCloudLogin.credentials;
                     }
                     const passwordHash = crypto.uint8ArrayToBase64(await crypto.argon2HashMasterKey(newPassword, passwordSalt));
                     await user.createLocalUser(
                         message.devMode,
                         passwordHash,
                         crypto.uint8ArrayToBase64(passwordSalt),
-                        message.cloud ? pendingCloudLogin?.credentials : undefined,
+                        message.cloud ? cloudCredentials : undefined,
                     );
                     if (message.cloud) {
                         clearPendingCloudLogin();
@@ -426,20 +435,36 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                 clearPendingCloudLogin();
                 response = {success: true};
                 break;
-            case "cloudrecovery":
-                if (!pendingCloudLogin) throw new Error("Start cloud login again");
-                await cloud.recover(pendingCloudLogin);
-                response = {success: true};
-                break;
             case "cloudrequests":
                 if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
-                response = {success: true, requests: await cloud.listRequests()};
+                {
+                    const credentials = await getCloudCredentials();
+                    if (!credentials) throw new Error("Link a cloud account first");
+                    const raw = await cloud.listRequests();
+                    const requests: cloud.DeviceRequest[] = [];
+                    for (const request of raw) {
+                        try {
+                            requests.push(await cloud.verifyDeviceRequest(request, credentials.accountId));
+                        } catch (error) {
+                            console.warn("Skipping unverifiable device request", request.request_id, error);
+                        }
+                    }
+                    response = {success: true, requests};
+                }
                 break;
             case "cloudapprove":
                 if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
-                await cloud.approve(message.requestId, message.code);
-                await rotateBackupCode();
-                response = {success: true};
+                if (!crypto.hasPairingKey()) throw new Error("Unlock the extension first");
+                {
+                    const credentials = await getCloudCredentials();
+                    if (!credentials) throw new Error("Link a cloud account first");
+                    const raw = await cloud.listRequests();
+                    const request = raw.find(item => item.request_id === message.requestId);
+                    if (!request) throw new Error("Device request not found");
+                    await cloud.approve(request, message.code, credentials);
+                    await rotateBackupCode();
+                    response = {success: true};
+                }
                 break;
             case "backupnow":
                 await backupNow();

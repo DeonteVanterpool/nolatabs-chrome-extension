@@ -1,4 +1,4 @@
-import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init, get_storage, load_storage, mls_initialized, get_mls_identity, CloudDevice, set_backup_key, has_backup_key, encrypt_backup, decrypt_backup} from 'src/wasm/crypto/pkg/crypto.js';
+import {log_out, get_public_key, sign, sign_with_context, argon2_verify_password, argon2_set_password, logged_in, aes_encrypt, aes_decrypt, Packet, set_master_key, aes_encrypt_kek, aes_decrypt_kek, init, get_storage, load_storage, mls_initialized, get_mls_identity, CloudDevice, set_backup_key, has_backup_key, encrypt_backup, decrypt_backup, set_pairing_key, has_pairing_key, clear_pairing_key, pairing_mac, verify_pairing_mac, pairing_confirmation_code, verify_device_signature} from 'src/wasm/crypto/pkg/crypto.js';
 import type {CloudCredentials, MlsSnapshot} from '../db/storage';
 
 const decoder = new TextDecoder();
@@ -20,11 +20,11 @@ export async function decrypt_kek(data: Uint8Array, nonce: Uint8Array) {
     return aes_decrypt_kek(data, nonce);
 }
 
-export async function sha2Hash(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+export async function sha2Hash(data: Uint8Array): Promise<Uint8Array> {
+    return new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>));
 }
 
-export async function sha2Verify(data: Uint8Array<ArrayBuffer>, hash: Uint8Array): Promise<boolean> {
+export async function sha2Verify(data: Uint8Array, hash: Uint8Array): Promise<boolean> {
     const digest = await sha2Hash(data);
     if (digest.length !== hash.length) return false;
     for (let i = 0; i < digest.length; i++) {
@@ -62,6 +62,39 @@ export function setBackupKey(password: Uint8Array, accountSalt: Uint8Array): voi
 
 export function hasBackupKey(): boolean {
     return has_backup_key();
+}
+
+/**
+ * Derives the device-pairing key from the password and account salt and keeps
+ * it in WASM memory. It authenticates device authorization transcripts end to
+ * end and is never exposed to JavaScript or the server.
+ */
+export function setPairingKey(password: Uint8Array, accountSalt: Uint8Array): void {
+    set_pairing_key(password, accountSalt);
+}
+
+export function hasPairingKey(): boolean {
+    return has_pairing_key();
+}
+
+export function clearPairingKey(): void {
+    clear_pairing_key();
+}
+
+export function pairingMac(data: Uint8Array): Uint8Array {
+    return pairing_mac(data);
+}
+
+export function verifyPairingMac(data: Uint8Array, mac: Uint8Array): boolean {
+    return verify_pairing_mac(data, mac);
+}
+
+export function pairingConfirmationCode(transcript: Uint8Array): string {
+    return pairing_confirmation_code(transcript);
+}
+
+export function verifyDeviceSignature(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array, context: Uint8Array): boolean {
+    return verify_device_signature(publicKey, message, signature, context);
 }
 
 export function encryptBackup(data: Uint8Array): Uint8Array {
