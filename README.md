@@ -22,13 +22,21 @@ Older versions remain available. Automatic backup only runs while the extension
 is unlocked. When cloud device state is active, scheduled backups may upload
 an updated device-state section even if the other data has not changed.
 
-Each backup also automatically syncs with the account's other devices using the
-same backup endpoints. Before uploading, the newest backup from each other
+Automatic sync uses the account's Auto-pull preference and the same backup
+endpoints. With Auto-pull set to **On**, the newest backup from each other device
+is synced before each backup and after an automatic commit. With **On a timer**,
+sync runs every configured number of minutes. The newest backup from each other
 device is reconstructed and its repository history is merged into local data.
 Diverged branches are kept as separate `-restored` branches instead of replacing
 local branches. Automatic sync does not change device credentials, window state,
-device settings, or other extension storage. A failed remote sync does not block
-the local backup and is retried on the next backup.
+device settings, or other extension storage. A failed remote sync is retried on
+the next pull without blocking other automatic work.
+
+Auto-commit follows the account's preference: on a timer, or after the configured
+number of tab changes. Automatic commits run while the extension is unlocked and
+skip unchanged tabs. Automatic backups follow the automatic backup schedule on
+the Backups tab (on the configured timer or after the configured number of
+commits).
 
 On another approved device using the same account and password, load backups,
 select a version, and review it before restoring repository history. Conflicting

@@ -37,7 +37,7 @@ const DeviceSettings: React.FC = () => {
 
     return <form onSubmit={save}>
         <h2>This device</h2>
-        <p>Stored only in this browser. The extension saves these choices but does not act on them yet.</p>
+        <p>Stored only in this browser. These local device preferences are not used yet; scheduled commits and backups use the cloud account settings.</p>
         {settings && <fieldset disabled={busy}>
             <label className="checkbox">
                 <input type="checkbox" checked={settings.devMode} onChange={(event) => change({devMode: event.target.checked})} />

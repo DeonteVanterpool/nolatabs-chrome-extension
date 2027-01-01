@@ -2,11 +2,13 @@ import {AccountSettings, ApiClient, IncrementalBackup, UpdateAccountSettings} fr
 import {applyRepositoryRestore, CloudCredentials, countCommitsSince, exportStorage, getCloudCredentials, reviewRepositoryRestore, setMlsSnapshot} from '../db/storage';
 import {exportState} from '../db/state';
 import {BackupChoice, BackupSections, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
+import {AUTO_COMMIT_STATE_KEY, runAutoCommit} from './auto_commit';
 import * as crypto from './cryptography';
 
 // The server limits request bodies to 1 MiB and bytes are sent as a JSON number array.
 export const BACKUP_PART_SIZE = 200_000;
 const MIN_INTERVAL_MS = 60_000;
+const MIN_AUTO_INTERVAL_MS = 1_000;
 const RETRY_DELAY_MS = 5 * 60_000;
 const SETTINGS_TTL_MS = 5 * 60_000;
 const STATE_KEY = 'backupState';
@@ -33,6 +35,7 @@ type BackupState = {
 type BackupSyncState = {
     accountId: string;
     syncedDevices: Record<string, string>;
+    lastPullAt?: number;
 };
 
 const client = new ApiClient();
@@ -93,13 +96,25 @@ async function mergeSyncedSections(sections: BackupSections): Promise<void> {
 
 /** Merges the newest backup from every other device using the backup endpoints. */
 async function syncRemoteBackups(credentials: CloudCredentials): Promise<void> {
+    const {accountId} = credentials;
+    const now = Date.now();
+    const syncState = await readSyncState(accountId);
+    const syncedDevices = {...(syncState?.syncedDevices ?? {})};
+    const saveSyncState = () => chrome.storage.local.set({
+        [SYNC_STATE_KEY]: {accountId, syncedDevices, lastPullAt: now} satisfies BackupSyncState,
+    });
+
     const listed = await client.listIncrementalBackups().catch(error => {
         console.error('Could not check backups for automatic sync', error instanceof Error ? error.message : String(error));
         return undefined;
     });
-    if (!listed) return;
+    if (!listed) {
+        await saveSyncState();
+        return;
+    }
     if (listed.isErr) {
         console.error('Could not check backups for automatic sync', listed.error);
+        await saveSyncState();
         return;
     }
 
@@ -111,23 +126,22 @@ async function syncRemoteBackups(credentials: CloudCredentials): Promise<void> {
             latestByDevice.set(version.device_id, version);
         }
     }
-    if (latestByDevice.size === 0) return;
 
-    const syncState = await readSyncState(credentials.accountId);
-    const syncedDevices = {...(syncState?.syncedDevices ?? {})};
     for (const [deviceId, version] of latestByDevice) {
         if (syncedDevices[deviceId] === version.id) continue;
         try {
             const sections = await reconstructBackup(client, listed.value, version.id);
             await mergeSyncedSections(sections);
             syncedDevices[deviceId] = version.id;
-            await chrome.storage.local.set({
-                [SYNC_STATE_KEY]: {accountId: credentials.accountId, syncedDevices} satisfies BackupSyncState,
-            });
         } catch (error) {
             console.error(`Could not automatically sync backup from device ${deviceId}`, error instanceof Error ? error.message : String(error));
         }
     }
+    await saveSyncState();
+}
+
+export function clearCachedAccountSettings(): void {
+    cachedSettings = undefined;
 }
 
 async function fetchSettings(accountId: string): Promise<AccountSettings> {
@@ -140,8 +154,19 @@ async function fetchSettings(accountId: string): Promise<AccountSettings> {
     return result.value;
 }
 
-async function performBackup(credentials: CloudCredentials, onlyIfChanged: boolean): Promise<void> {
-    await syncRemoteBackups(credentials);
+async function pullBeforeBackup(credentials: CloudCredentials): Promise<void> {
+    try {
+        const settings = await fetchSettings(credentials.accountId);
+        if (settings.auto_pull_behaviour === 'on') {
+            await syncRemoteBackups(credentials);
+        }
+    } catch (error) {
+        console.error('Could not check automatic pull before backup', error instanceof Error ? error.message : String(error));
+    }
+}
+
+async function performBackup(credentials: CloudCredentials, onlyIfChanged: boolean, skipAutoPull = false): Promise<void> {
+    if (!skipAutoPull) await pullBeforeBackup(credentials);
 
     const {accountId} = credentials;
     const snapshot = crypto.captureMlsSnapshot();
@@ -150,6 +175,7 @@ async function performBackup(credentials: CloudCredentials, onlyIfChanged: boole
     const local: Record<string, unknown> = await chrome.storage.local.get(null);
     delete local[STATE_KEY];
     delete local[SYNC_STATE_KEY];
+    delete local[AUTO_COMMIT_STATE_KEY];
     const storage = await exportStorage();
     const sections: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(storage).map(([name, value]) => [`storage:${name}`, value])),
@@ -270,29 +296,90 @@ export function restoreBackup(reviewId: string, decisions: Record<string, 'keep-
     });
 }
 
+async function pushIfDue(credentials: CloudCredentials, settings: AccountSettings, now: number, skipAutoPull = false): Promise<void> {
+    const state = await readState(credentials.accountId);
+    if (settings.auto_push_behaviour === 'timer') {
+        const interval = Math.max(settings.auto_push_timer_interval, MIN_INTERVAL_MS);
+        if (state && now - state.checkedAt < interval) return;
+    } else if (settings.auto_push_behaviour === 'count') {
+        const commits = await countCommitsSince(state?.checkedAt ?? 0);
+        if (commits < Math.max(settings.auto_push_count_interval, 1)) return;
+    } else {
+        return;
+    }
+    await performBackup(credentials, true, skipAutoPull);
+}
+
+async function pullIfTimerDue(credentials: CloudCredentials, settings: AccountSettings, now: number): Promise<void> {
+    if (settings.auto_pull_behaviour !== 'timer') return;
+    const state = await readSyncState(credentials.accountId);
+    const interval = Math.max(settings.auto_pull_timer_interval, MIN_AUTO_INTERVAL_MS);
+    if (state?.lastPullAt !== undefined && now - state.lastPullAt < interval) return;
+    await syncRemoteBackups(credentials);
+}
+
 /** Backs up if the account's push settings say one is due. Does nothing while locked. */
 export function runScheduledBackup(): Promise<void> {
     return exclusively(async () => {
         if (!await crypto.isLoggedIn() || !crypto.hasBackupKey()) return;
-        if (Date.now() - lastFailureAt < RETRY_DELAY_MS) return;
+        const now = Date.now();
+        if (now - lastFailureAt < RETRY_DELAY_MS) return;
         const credentials = await getCloudCredentials();
         if (!credentials) return;
 
         try {
             const settings = await fetchSettings(credentials.accountId);
-            const state = await readState(credentials.accountId);
-            if (settings.auto_push_behaviour === 'timer') {
-                const interval = Math.max(settings.auto_push_timer_interval, MIN_INTERVAL_MS);
-                if (state && Date.now() - state.checkedAt < interval) return;
-            } else if (settings.auto_push_behaviour === 'count') {
-                const commits = await countCommitsSince(state?.checkedAt ?? 0);
-                if (commits < Math.max(settings.auto_push_count_interval, 1)) return;
-            } else {
-                return;
-            }
-            await performBackup(credentials, true);
+            await pushIfDue(credentials, settings, now);
+            lastFailureAt = 0;
         } catch (error) {
-            lastFailureAt = Date.now();
+            lastFailureAt = now;
+            throw error;
+        }
+    });
+}
+
+/** Runs auto-pull, auto-commit, and auto-push according to the account preferences. */
+export function runScheduledTasks(): Promise<void> {
+    return exclusively(async () => {
+        if (!await crypto.isLoggedIn() || !crypto.hasBackupKey()) return;
+        const credentials = await getCloudCredentials();
+        if (!credentials) return;
+        const now = Date.now();
+        let settings: AccountSettings;
+        try {
+            settings = await fetchSettings(credentials.accountId);
+        } catch (error) {
+            console.error('Could not load account settings', error instanceof Error ? error.message : String(error));
+            return;
+        }
+
+        try {
+            await pullIfTimerDue(credentials, settings, now);
+        } catch (error) {
+            console.error('Automatic pull failed', error instanceof Error ? error.message : String(error));
+        }
+
+        let pulledForCommit = false;
+        try {
+            const committed = await runAutoCommit(credentials.accountId, settings, now);
+            if (committed && settings.auto_pull_behaviour === 'on') {
+                try {
+                    await syncRemoteBackups(credentials);
+                    pulledForCommit = true;
+                } catch (error) {
+                    console.error('Automatic pull failed', error instanceof Error ? error.message : String(error));
+                }
+            }
+        } catch (error) {
+            console.error('Automatic commit failed', error instanceof Error ? error.message : String(error));
+        }
+
+        if (now - lastFailureAt < RETRY_DELAY_MS) return;
+        try {
+            await pushIfDue(credentials, settings, now, pulledForCommit);
+            lastFailureAt = 0;
+        } catch (error) {
+            lastFailureAt = now;
             throw error;
         }
     });

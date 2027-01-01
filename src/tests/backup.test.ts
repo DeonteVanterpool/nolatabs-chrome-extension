@@ -1,4 +1,4 @@
-import {BACKUP_PART_SIZE, backupNow, reviewBackup, restoreBackup, runScheduledBackup} from '../libs/handlers/backup';
+import {BACKUP_PART_SIZE, backupNow, clearCachedAccountSettings, reviewBackup, restoreBackup, runScheduledBackup, runScheduledTasks} from '../libs/handlers/backup';
 
 const mockUpload = jest.fn();
 const mockStart = jest.fn();
@@ -6,6 +6,14 @@ const mockFinish = jest.fn();
 const mockSettings = jest.fn();
 const mockList = jest.fn();
 const mockReconstruct = jest.fn();
+const mockCommit = jest.fn();
+jest.mock('../libs/handlers/commit', () => ({
+    commitCurrentWindow: (...args: unknown[]) => mockCommit(...args),
+}));
+jest.mock('true-myth/result', () => ({
+    err: (error: unknown) => ({isErr: true, isOk: false, error}),
+    ok: (value: unknown) => ({isErr: false, isOk: true, value}),
+}));
 jest.mock('../libs/api/client', () => ({
     ApiClient: jest.fn(() => ({
         startIncrementalBackup: (...args: unknown[]) => mockStart(...args),
@@ -41,12 +49,24 @@ jest.mock('../libs/handlers/cryptography', () => ({
 
 const db = jest.requireMock('../libs/db/storage');
 const crypto = jest.requireMock('../libs/handlers/cryptography');
+const defaultSettings = {
+    preferred_command_style: 'terminal style' as const,
+    auto_commit_behaviour: 'off' as const,
+    auto_commit_timer_interval: 0,
+    auto_commit_count_interval: 0,
+    auto_pull_behaviour: 'off' as const,
+    auto_push_behaviour: 'off' as const,
+    auto_push_timer_interval: 0,
+    auto_push_count_interval: 0,
+    auto_pull_timer_interval: 0,
+};
 let stored: Record<string, unknown>;
 let plaintext: string;
 
 beforeEach(() => {
     jest.clearAllMocks();
     jest.spyOn(console, 'error').mockImplementation(() => {});
+    clearCachedAccountSettings();
     stored = {preference: 'kept'};
     (globalThis as any).chrome = {storage: {local: {
         get: jest.fn(async () => ({...stored})),
@@ -56,6 +76,7 @@ beforeEach(() => {
     db.reviewRepositoryRestore.mockReset();
     db.applyRepositoryRestore.mockReset();
     mockList.mockResolvedValue({isErr: false, value: []});
+    mockSettings.mockResolvedValue({isErr: false, value: {...defaultSettings}});
     crypto.hasBackupKey.mockReturnValue(true);
     crypto.captureMlsSnapshot.mockReset();
     crypto.encryptBackup.mockImplementation((data: Uint8Array) => {
@@ -65,6 +86,7 @@ beforeEach(() => {
     mockUpload.mockResolvedValue({isErr: false});
     mockStart.mockResolvedValue({isErr: false});
     mockFinish.mockResolvedValue({isErr: false});
+    mockCommit.mockResolvedValue({isErr: false, value: {hash: 'commit'}});
 });
 
 afterEach(() => {
@@ -157,7 +179,8 @@ test('backs up fresh device state even if other data is unchanged', async () => 
     now.mockRestore();
 });
 
-test('automatically syncs the newest backup from each other device before uploading', async () => {
+test('automatically syncs the newest backup from each other device when auto-pull is on', async () => {
+    mockSettings.mockResolvedValue({isErr: false, value: {...defaultSettings, auto_pull_behaviour: 'on'}});
     const versions = [
         {id: 'own', device_id: 'device', parent_id: null, created: '2027-01-03T00:00:00Z', part_count: 1},
         {id: 'other-old', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1},
@@ -193,24 +216,107 @@ test('automatically syncs the newest backup from each other device before upload
     expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'other-newest');
 });
 
-test('continues backing up when automatic sync fails and retries later', async () => {
+test('pulls other devices automatically when the auto-pull timer is due', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    mockSettings.mockResolvedValue({isErr: false, value: {
+        ...defaultSettings, auto_pull_behaviour: 'timer', auto_pull_timer_interval: 120_000,
+    }});
+    const versions = [
+        {id: 'own', device_id: 'device', parent_id: null, created: '2027-01-03T00:00:00Z', part_count: 1},
+        {id: 'other-old', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1},
+        {id: 'other-new', device_id: 'other', parent_id: 'other-old', created: '2027-01-02T00:00:00Z', part_count: 1},
+        {id: 'third', device_id: 'third', parent_id: null, created: '2027-01-01T12:00:00Z', part_count: 1},
+    ];
+    mockList.mockResolvedValue({isErr: false, value: versions});
+    mockReconstruct.mockImplementation(async (_client: unknown, _versions: unknown, id: string) => id === 'other-new' ? {'storage:repos': []} : {});
+    db.reviewRepositoryRestore.mockResolvedValue({preview: {conflicts: [{id: 'branch'}]}});
+    await runScheduledTasks();
+
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'other-new');
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'third');
+    expect(mockReconstruct).not.toHaveBeenCalledWith(expect.anything(), versions, 'own');
+    expect(db.applyRepositoryRestore).toHaveBeenCalledWith(
+        expect.objectContaining({preview: {conflicts: [{id: 'branch'}]}}),
+        {branch: 'keep-both'},
+        false,
+    );
+    expect(db.applyRepositoryRestore).toHaveBeenCalledTimes(2);
+    expect(mockStart).not.toHaveBeenCalled();
+    expect((stored.backupSyncState as {lastPullAt: number}).lastPullAt).toBe(1_000_000);
+
+    mockReconstruct.mockClear();
+    now.mockReturnValue(1_060_000);
+    await runScheduledTasks();
+    expect(mockReconstruct).not.toHaveBeenCalled();
+
+    now.mockReturnValue(1_120_000);
+    versions.splice(2, 1, {...versions[2], id: 'other-newest', parent_id: 'other-new', created: '2027-01-04T00:00:00Z'});
+    await runScheduledTasks();
+    expect(mockReconstruct).toHaveBeenCalledTimes(1);
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'other-newest');
+    expect((stored.backupSyncState as {syncedDevices: Record<string, string>}).syncedDevices)
+        .toEqual({other: 'other-newest', third: 'third'});
+    now.mockRestore();
+});
+
+test('runs configured automatic commits and pulls after them when auto-pull is on', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    mockSettings.mockResolvedValue({isErr: false, value: {
+        ...defaultSettings,
+        auto_commit_behaviour: 'timer',
+        auto_commit_timer_interval: 60_000,
+        auto_pull_behaviour: 'on',
+    }});
+    await runScheduledTasks();
+    expect(mockCommit).toHaveBeenCalledWith('Auto-commit', true);
+    expect(mockList).toHaveBeenCalledTimes(1);
+    expect(mockStart).not.toHaveBeenCalled();
+
+    mockList.mockClear();
+    now.mockReturnValue(1_030_000);
+    await runScheduledTasks();
+    expect(mockCommit).toHaveBeenCalledTimes(1);
+    expect(mockList).not.toHaveBeenCalled();
+    now.mockRestore();
+});
+
+test('does not automatically sync when auto-pull is off', async () => {
+    const versions = [{id: 'remote', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1}];
+    mockList.mockResolvedValue({isErr: false, value: versions});
+    await backupNow();
+    await runScheduledTasks();
+    expect(mockList).not.toHaveBeenCalled();
+    expect(mockReconstruct).not.toHaveBeenCalled();
+});
+
+test('keeps trying to pull a damaged backup on later auto-pull timer ticks', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(100_000);
+    mockSettings.mockResolvedValue({isErr: false, value: {
+        ...defaultSettings, auto_pull_behaviour: 'timer', auto_pull_timer_interval: 60_000,
+    }});
     const versions = [{id: 'remote', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1}];
     mockList.mockResolvedValue({isErr: false, value: versions});
     mockReconstruct.mockRejectedValueOnce(new Error('damaged backup'));
     db.reviewRepositoryRestore.mockResolvedValue({preview: {conflicts: []}});
-    await backupNow();
-    expect(mockStart).toHaveBeenCalledTimes(1);
+    await runScheduledTasks();
+    expect(mockReconstruct).toHaveBeenCalledTimes(1);
     expect(db.applyRepositoryRestore).not.toHaveBeenCalled();
 
-    await backupNow();
+    await runScheduledTasks();
+    expect(mockReconstruct).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(160_000);
+    await runScheduledTasks();
     expect(mockReconstruct).toHaveBeenCalledTimes(2);
     expect(db.applyRepositoryRestore).toHaveBeenCalledWith(
         expect.objectContaining({preview: {conflicts: []}}), {}, false,
     );
-    expect(mockStart).toHaveBeenCalledTimes(2);
+    expect(mockStart).not.toHaveBeenCalled();
+    now.mockRestore();
 });
 
 test('retries automatic sync if local data changes during the merge', async () => {
+    mockSettings.mockResolvedValue({isErr: false, value: {...defaultSettings, auto_pull_behaviour: 'on'}});
     const versions = [{id: 'remote', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1}];
     mockList.mockResolvedValue({isErr: false, value: versions});
     mockReconstruct.mockResolvedValue({});

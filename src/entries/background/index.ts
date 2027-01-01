@@ -7,7 +7,8 @@ import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPending
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
-import {backupNow, clearPendingRestore, getBackupStatus, getPreferences, listBackupVersions, restoreBackup, reviewBackup, runScheduledBackup, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
+import {backupNow, clearPendingRestore, getBackupStatus, getPreferences, listBackupVersions, restoreBackup, reviewBackup, runScheduledTasks, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
+import {recordTabChange} from "src/libs/handlers/auto_commit";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
 import {stateMigrationReady, resolveStateMigration} from "src/libs/db/state";
@@ -27,8 +28,24 @@ chrome.runtime.onInstalled.addListener(async () => {
 watchDuplicateTabs();
 
 setInterval(() => {
-    runScheduledBackup().catch((error) => console.error("Automatic backup failed", cloud.errorMessage(error)));
-}, 30e3);
+    runScheduledTasks().catch((error) => console.error("Scheduled automation failed", cloud.errorMessage(error)));
+}, 5_000);
+
+function noteTabChange() {
+    recordTabChange().catch((error) => console.error("Could not record tab change", cloud.errorMessage(error)));
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+    if (!tab.pinned) noteTabChange();
+});
+chrome.tabs.onRemoved.addListener(() => noteTabChange());
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+    if (changeInfo.url !== undefined || changeInfo.pinned !== undefined) noteTabChange();
+});
+chrome.tabs.onMoved.addListener(() => noteTabChange());
+chrome.tabs.onDetached.addListener(() => noteTabChange());
+chrome.tabs.onAttached.addListener(() => noteTabChange());
+chrome.tabs.onReplaced.addListener(() => noteTabChange());
 
 /** The password is only available while unlocking, so the backup key is derived then. */
 async function unlockBackups(password: Uint8Array): Promise<void> {
