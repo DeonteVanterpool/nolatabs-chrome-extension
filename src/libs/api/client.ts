@@ -37,6 +37,14 @@ export type BackupPayload = {
   part: number;
 };
 
+export type IncrementalBackup = {
+  id: string;
+  device_id: string;
+  parent_id: string | null;
+  created: string;
+  part_count: number;
+};
+
 type RequestOptions = {
   method?: string;
   body?: string;
@@ -240,13 +248,15 @@ export class ApiClient {
   getBackup(
     timestampSecs: number,
     timestampNsecs: number,
-    part: number
+    part: number,
+    deviceId?: string
   ): Promise<Result<Uint8Array, string>> {
     const query = new URLSearchParams({
       timestamp_secs: String(timestampSecs),
       timestamp_nsecs: String(timestampNsecs),
       part: String(part),
     });
+    if (deviceId !== undefined) query.set('device_id', deviceId);
     return this.request(
       `/backup/get?${query}`,
       { signing: 'authenticated' },
@@ -264,6 +274,34 @@ export class ApiClient {
       },
       async () => undefined
     );
+  }
+
+  startIncrementalBackup(id: string, parent_id: string | null, part_count: number): Promise<Result<void, string>> {
+    return this.request('/backup/v2/start', {
+      method: 'POST', signing: 'authenticated', body: JSON.stringify({id, parent_id, part_count}),
+    }, async () => undefined);
+  }
+
+  uploadIncrementalPart(id: string, part: number, data: Uint8Array): Promise<Result<void, string>> {
+    return this.request('/backup/v2/part', {
+      method: 'POST', signing: 'authenticated', body: JSON.stringify({id, part, data: Array.from(data)}),
+    }, async () => undefined);
+  }
+
+  finishIncrementalBackup(id: string): Promise<Result<void, string>> {
+    return this.request('/backup/v2/finish', {
+      method: 'POST', signing: 'authenticated', body: JSON.stringify({id}),
+    }, async () => undefined);
+  }
+
+  listIncrementalBackups(): Promise<Result<IncrementalBackup[], string>> {
+    return this.request('/backup/v2/list', {signing: 'authenticated'}, parseJson<IncrementalBackup[]>);
+  }
+
+  getIncrementalPart(id: string, part: number): Promise<Result<Uint8Array, string>> {
+    return this.request('/backup/v2/get', {
+      method: 'POST', signing: 'authenticated', body: JSON.stringify({id, part}),
+    }, async response => new Uint8Array(await response.arrayBuffer()));
   }
 
   async startCheckout(

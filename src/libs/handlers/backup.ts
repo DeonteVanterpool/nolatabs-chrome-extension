@@ -1,6 +1,7 @@
 import {AccountSettings, ApiClient, UpdateAccountSettings} from '../api/client';
-import {countCommitsSince, exportStorage, getCloudCredentials, setMlsSnapshot} from '../db/storage';
+import {applyRepositoryRestore, countCommitsSince, exportStorage, getCloudCredentials, reviewRepositoryRestore, setMlsSnapshot} from '../db/storage';
 import {exportState} from '../db/state';
+import {BackupChoice, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
 import * as crypto from './cryptography';
 
 // The server limits request bodies to 1 MiB and bytes are sent as a JSON number array.
@@ -23,12 +24,16 @@ type BackupState = {
     checkedAt: number;
     hash: string;
     lastBackupAt: number;
+    headId?: string;
+    sectionHashes?: Record<string, string>;
+    chainDepth?: number;
 };
 
 const client = new ApiClient();
 let cachedSettings: {accountId: string; fetchedAt: number; value: AccountSettings} | undefined;
 let lastFailureAt = 0;
 let running: Promise<unknown> = Promise.resolve();
+let pendingRestore: {accountId: string; reviewId: string; review: Awaited<ReturnType<typeof reviewRepositoryRestore>>} | undefined;
 
 function exclusively<T>(task: () => Promise<T>): Promise<T> {
     const result = running.then(task);
@@ -71,23 +76,39 @@ async function performBackup(accountId: string, onlyIfChanged: boolean): Promise
 
     const local: Record<string, unknown> = await chrome.storage.local.get(null);
     delete local[STATE_KEY];
-    const data = {
-        storage: await exportStorage(),
-        state: await exportState(),
+    const storage = await exportStorage();
+    const sections: Record<string, unknown> = {
+        ...Object.fromEntries(Object.entries(storage).map(([name, value]) => [`storage:${name}`, value])),
+        windowState: await exportState(),
         extensionStorage: local,
     };
 
     // The MLS snapshot is re-encrypted with a new nonce each time, so it is not a change.
-    const comparable = JSON.stringify(data, (key, value) => key === 'mlsSnapshot' ? undefined : encodeBytes(key, value));
+    const comparable = JSON.stringify(sections, (key, value) => key === 'mlsSnapshot' ? undefined : encodeBytes(key, value));
     const hash = crypto.uint8ArrayToHex(await crypto.sha2Hash(crypto.encode(comparable) as Uint8Array<ArrayBuffer>));
     const previous = await readState(accountId);
     const now = Date.now();
-    if (onlyIfChanged && previous?.hash === hash) {
+    if (onlyIfChanged && !snapshot && previous?.hash === hash) {
         await chrome.storage.local.set({[STATE_KEY]: {...previous, checkedAt: now}});
         return;
     }
 
-    const plaintext = crypto.encode(JSON.stringify({version: 1, createdAt: now, ...data}, encodeBytes));
+    const parentId = previous?.headId && previous.sectionHashes && (previous.chainDepth ?? 512) < 511
+        ? previous.headId : null;
+    const sectionHashes: Record<string, string> = {};
+    const changes: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(sections)) {
+        const encoded = JSON.stringify(value, (key, item) => key === 'mlsSnapshot' ? undefined : encodeBytes(key, item));
+        sectionHashes[name] = crypto.uint8ArrayToHex(await crypto.sha2Hash(crypto.encode(encoded) as Uint8Array<ArrayBuffer>));
+        if (!parentId || sectionHashes[name] !== previous?.sectionHashes?.[name] || name === 'storage:userInfo') {
+            changes[name] = value;
+        }
+    }
+    const id = crypto.uuid();
+    const removed = parentId
+        ? Object.keys(previous?.sectionHashes ?? {}).filter(name => !(name in sections))
+        : [];
+    const plaintext = crypto.encode(JSON.stringify({version: 2, id, parentId, createdAt: now, changes, removed}, encodeBytes));
     let encrypted: Uint8Array;
     try {
         encrypted = crypto.encryptBackup(plaintext);
@@ -95,22 +116,83 @@ async function performBackup(accountId: string, onlyIfChanged: boolean): Promise
         plaintext.fill(0);
     }
 
-    for (let part = 0; part * BACKUP_PART_SIZE < encrypted.length; part++) {
-        const result = await client.uploadBackup({
-            data: Array.from(encrypted.subarray(part * BACKUP_PART_SIZE, (part + 1) * BACKUP_PART_SIZE)),
-            timestamp_secs: Math.floor(now / 1000),
-            timestamp_nsecs: (now % 1000) * 1_000_000,
-            part,
-        });
+    const partCount = Math.ceil(encrypted.length / BACKUP_PART_SIZE);
+    if (partCount < 1 || partCount > 256) throw new Error('Backup exceeds the 51 MB maximum size');
+    const started = await client.startIncrementalBackup(id, parentId, partCount);
+    if (started.isErr) throw new Error(`Backup start failed: ${started.error}`);
+    for (let part = 0; part < partCount; part++) {
+        const result = await client.uploadIncrementalPart(id, part, encrypted.subarray(part * BACKUP_PART_SIZE, (part + 1) * BACKUP_PART_SIZE));
         if (result.isErr) throw new Error(`Backup upload failed: ${result.error}`);
     }
-    await chrome.storage.local.set({[STATE_KEY]: {accountId, checkedAt: now, hash, lastBackupAt: now} satisfies BackupState});
+    const finished = await client.finishIncrementalBackup(id);
+    if (finished.isErr) throw new Error(`Backup could not be completed: ${finished.error}`);
+    await chrome.storage.local.set({[STATE_KEY]: {
+        accountId, checkedAt: now, hash, lastBackupAt: now, headId: id, sectionHashes,
+        chainDepth: parentId ? (previous?.chainDepth ?? 0) + 1 : 0,
+    } satisfies BackupState});
 }
 
 export function backupNow(): Promise<void> {
     return exclusively(async () => {
         const {accountId} = await requireCredentials();
         await performBackup(accountId, false);
+    });
+}
+
+export async function listBackupVersions() {
+    await requireCredentials();
+    const result = await client.listIncrementalBackups();
+    if (result.isErr) throw new Error(`Could not list backups: ${result.error}`);
+    const legacy = await client.listBackups();
+    if (legacy.isErr) throw new Error(`Could not list legacy backups: ${legacy.error}`);
+    const choices: BackupChoice[] = [
+        ...result.value.map(version => ({
+            id: version.id, device_id: version.device_id, created: version.created, kind: 'incremental' as const,
+        })),
+        ...legacy.value.map(version => ({
+            id: legacyBackupId(version), device_id: version.device_id, created: `${version.timestamp}Z`, kind: 'legacy' as const,
+        })),
+    ];
+    return choices.sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+}
+
+export function clearPendingRestore(): void {
+    pendingRestore = undefined;
+}
+
+export function reviewBackup(id: string) {
+    return exclusively(async () => {
+        clearPendingRestore();
+        const {accountId} = await requireCredentials();
+        const sections = id.startsWith('legacy:')
+            ? await (async () => {
+                const result = await client.listBackups();
+                if (result.isErr) throw new Error(`Could not list legacy backups: ${result.error}`);
+                const selected = result.value.find(version => legacyBackupId(version) === id);
+                if (!selected) throw new Error('Backup not found');
+                return reconstructLegacyBackup(client, selected);
+            })()
+            : await (async () => {
+                const result = await client.listIncrementalBackups();
+                if (result.isErr) throw new Error(`Could not list backups: ${result.error}`);
+                return reconstructBackup(client, result.value, id);
+            })();
+        const review = await reviewRepositoryRestore(sections);
+        const reviewId = crypto.uuid();
+        pendingRestore = {accountId, reviewId, review};
+        return {reviewId, preview: review.preview};
+    });
+}
+
+export function restoreBackup(reviewId: string, decisions: Record<string, 'keep-local' | 'keep-both'>, restoreDeviceSettings: boolean): Promise<void> {
+    return exclusively(async () => {
+        const {accountId} = await requireCredentials();
+        if (typeof restoreDeviceSettings !== 'boolean') throw new Error('Invalid settings restore selection');
+        if (!pendingRestore || pendingRestore.accountId !== accountId || pendingRestore.reviewId !== reviewId) {
+            throw new Error('The review expired. Review the backup again.');
+        }
+        await applyRepositoryRestore(pendingRestore.review, decisions, restoreDeviceSettings);
+        clearPendingRestore();
     });
 }
 

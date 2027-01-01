@@ -12,6 +12,28 @@ with its existing identity available, then use **Enable login for an existing ac
 Settings. The account email must be verified. If the device identity is unavailable, manual
 recovery is required.
 
+## Backups and restore
+
+With an unlocked cloud account, **Settings > Backups** can upload an encrypted
+backup now or according to the account's automatic backup schedule. A backup
+contains the local database, window state, and extension storage. The first
+version is full; later versions upload changed database tables or sections.
+Older versions remain available. Automatic backup only runs while the extension
+is unlocked. When cloud device state is active, scheduled backups may upload
+an updated device-state section even if the other data has not changed.
+
+On another approved device using the same account and password, load backups,
+select a version, and review it before restoring repository history. Conflicting
+branches can be kept locally or restored as separate branches. Device
+credentials, account identity, window state, and other extension storage are not
+applied by this restore. Restoring device settings is optional.
+Legacy full backups are also available. Keep your password and account salt
+safe; the server cannot decrypt the backups for you.
+
+The backend must support the `/backup/v2/*` endpoints before installing this
+extension version. The extension currently connects to
+`https://api.granolatabs.com`, not a locally running backend.
+
 ## Requirements
 
 - Node.js 18 or newer

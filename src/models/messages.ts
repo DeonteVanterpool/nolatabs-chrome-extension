@@ -1,4 +1,13 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
+
+export interface BackupListMessage { kind: "backuplist"; }
+export interface BackupReviewMessage { kind: "backupreview"; id: string; }
+export interface BackupRestoreMessage {
+    kind: "backuprestore";
+    reviewId: string;
+    decisions: Record<string, "keep-local" | "keep-both">;
+    restoreDeviceSettings: boolean;
+}
 
 export interface MigrationStatusMessage {
     kind: "migrationstatus";
