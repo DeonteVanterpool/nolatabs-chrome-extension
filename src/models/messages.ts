@@ -1,5 +1,6 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRecoveryMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | BackupCodeMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
 
+export interface BackupCodeMessage { kind: "backupcode"; }
 export interface BackupListMessage { kind: "backuplist"; }
 export interface BackupReviewMessage { kind: "backupreview"; id: string; }
 export interface BackupRestoreMessage {

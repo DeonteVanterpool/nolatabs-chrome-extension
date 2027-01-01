@@ -3,6 +3,7 @@ import {applyRepositoryRestore, CloudCredentials, countCommitsSince, exportStora
 import {exportState} from '../db/state';
 import {BackupChoice, BackupSections, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
 import {AUTO_COMMIT_STATE_KEY, runAutoCommit} from './auto_commit';
+import {ensureBackupCode} from './backup_code';
 import * as crypto from './cryptography';
 
 // The server limits request bodies to 1 MiB and bytes are sent as a JSON number array.
@@ -169,6 +170,7 @@ async function performBackup(credentials: CloudCredentials, onlyIfChanged: boole
     if (!skipAutoPull) await pullBeforeBackup(credentials);
 
     const {accountId} = credentials;
+    await ensureBackupCode();
     const snapshot = crypto.captureMlsSnapshot();
     if (snapshot) await setMlsSnapshot(snapshot);
 

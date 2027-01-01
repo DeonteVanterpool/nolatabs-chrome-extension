@@ -96,7 +96,8 @@ afterEach(() => {
 test('encrypts all local data and uploads it in parts', async () => {
     await backupNow();
 
-    expect(JSON.parse(plaintext)).toMatchObject({
+    const envelope = JSON.parse(plaintext);
+    expect(envelope).toMatchObject({
         version: 2,
         parentId: null,
         changes: {
@@ -106,6 +107,8 @@ test('encrypts all local data and uploads it in parts', async () => {
             extensionStorage: {preference: 'kept'},
         },
     });
+    expect(stored.backupCode).toMatch(/^\d{6}$/);
+    expect(envelope.changes.extensionStorage.backupCode).toBe(stored.backupCode);
     expect(mockUpload.mock.calls.map(([, part, data]) => [part, data.length])).toEqual([[0, BACKUP_PART_SIZE], [1, 1]]);
     expect(mockStart.mock.calls[0][2]).toBe(2);
     expect(mockFinish).toHaveBeenCalledWith(mockStart.mock.calls[0][0]);

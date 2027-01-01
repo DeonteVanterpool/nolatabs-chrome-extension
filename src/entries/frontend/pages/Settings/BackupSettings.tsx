@@ -4,11 +4,12 @@ import type {BackupSchedule, BackupStatus} from 'src/libs/handlers/backup';
 import type {BackupChoice} from 'src/libs/handlers/backup_restore';
 import type {RestorePreview} from 'src/libs/db/restore_repositories';
 
-type Reply = {success: boolean; error?: string; status?: BackupStatus; versions?: BackupChoice[]; preview?: RestorePreview; reviewId?: string};
+type Reply = {success: boolean; error?: string; status?: BackupStatus; versions?: BackupChoice[]; preview?: RestorePreview; reviewId?: string; code?: string};
 
 const BackupSettings: React.FC = () => {
     const [schedule, setSchedule] = useState<BackupSchedule>();
     const [lastBackupAt, setLastBackupAt] = useState<number>();
+    const [backupCode, setBackupCode] = useState("");
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -48,6 +49,11 @@ const BackupSettings: React.FC = () => {
 
     useEffect(() => {
         send({kind: "backupstatus"}, "");
+        chrome.runtime.sendMessage({kind: "backupcode"} satisfies Message)
+            .then((reply: Reply) => {
+                if (reply?.success && reply.code) setBackupCode(reply.code);
+            })
+            .catch(() => {});
     }, []);
 
     const save = (event: React.FormEvent) => {
@@ -139,6 +145,11 @@ const BackupSettings: React.FC = () => {
         {error && <p role="alert">{error}</p>}
         {message && <p role="status">{message}</p>}
       </form>
+      <section>
+        <h3>Backup code</h3>
+        {backupCode && <p>Backup code: <strong>{backupCode}</strong></p>}
+        <p>Share this code out of band. It is included in encrypted backups and stays the same until a new device is added.</p>
+      </section>
       <section>
         <h3>Restore repository history</h3>
         <p>Restore repositories, commits and branches from any device on this account. Account identity, device credentials, window state and other extension storage remain unchanged.</p>

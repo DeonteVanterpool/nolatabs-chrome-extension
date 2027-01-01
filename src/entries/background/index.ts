@@ -8,6 +8,7 @@ import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
 import {backupNow, clearPendingRestore, getBackupStatus, getPreferences, listBackupVersions, restoreBackup, reviewBackup, runScheduledTasks, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
+import {ensureBackupCode, rotateBackupCode} from "src/libs/handlers/backup_code";
 import {recordTabChange} from "src/libs/handlers/auto_commit";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
@@ -16,8 +17,15 @@ import {MigrationConflict} from "src/libs/db/migrate_legacy_database";
 
 // we do this to allow the master key to stay in memory for the duration of the entire session. The alternative would be to store in chrome session storage, which means we have to make copy of the master key whenever we need to use it
 const keepAlive = () => {setInterval(chrome.runtime.getPlatformInfo, 20e3); console.log("kept alive")};
-chrome.runtime.onStartup.addListener(keepAlive);
+function initializeBackupCode() {
+    ensureBackupCode().catch((error) => console.error("Could not initialize backup code", error));
+}
+chrome.runtime.onStartup.addListener(() => {
+    keepAlive();
+    initializeBackupCode();
+});
 keepAlive();
+initializeBackupCode();
 
 console.log("Started at ", new Date())
 
@@ -204,7 +212,10 @@ const router = async (message: Message) => {
                         crypto.uint8ArrayToBase64(passwordSalt),
                         message.cloud ? pendingCloudLogin?.credentials : undefined,
                     );
-                    if (message.cloud) clearPendingCloudLogin();
+                    if (message.cloud) {
+                        clearPendingCloudLogin();
+                        await rotateBackupCode();
+                    }
                     await unlockBackups(newPassword);
                 } finally {
                     newPassword.fill(0);
@@ -316,6 +327,7 @@ const router = async (message: Message) => {
                             if (!snapshot) throw new Error("Could not save cloud device state");
                             await setCloudCredentials(credentials, snapshot);
                             await unlockBackups(password);
+                            await rotateBackupCode();
                             response = {success: true};
                         } finally {
                             login.device.free();
@@ -340,6 +352,7 @@ const router = async (message: Message) => {
                         }
                         await setMlsSnapshot(snapshot);
                         await cloud.enroll(password);
+                        await rotateBackupCode();
                         response = {success: true};
                     } finally {
                         password.fill(0);
@@ -381,11 +394,15 @@ const router = async (message: Message) => {
             case "cloudapprove":
                 if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
                 await cloud.approve(message.requestId, message.code);
+                await rotateBackupCode();
                 response = {success: true};
                 break;
             case "backupnow":
                 await backupNow();
                 response = {success: true};
+                break;
+            case "backupcode":
+                response = {success: true, code: await ensureBackupCode()};
                 break;
             case "backuplist":
                 response = {success: true, versions: await listBackupVersions()};
