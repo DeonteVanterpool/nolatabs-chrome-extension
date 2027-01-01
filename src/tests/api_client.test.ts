@@ -78,6 +78,18 @@ test('reads the raw account salt returned by the backend', async () => {
     status: 200,
     arrayBuffer: async () => salt.buffer,
   });
+
   const result = await new ApiClient('http://localhost:3892').getSalt('user');
   expect(result).toEqual({ isOk: true, value: salt });
+});
+
+test('requests a backup from a specified device', async () => {
+  const bytes = Uint8Array.of(1, 2, 3);
+  mockFetch.mockResolvedValue({
+    ok: true, status: 200, arrayBuffer: async () => bytes.buffer,
+  });
+  const result = await new ApiClient('http://localhost:3892').getBackup(123, 0, 1, 'device-id');
+  expect(result).toEqual({isOk: true, value: bytes});
+  const [url] = mockFetch.mock.calls[0] as [string, RequestInit];
+  expect(new URL(url).searchParams.get('device_id')).toBe('device-id');
 });

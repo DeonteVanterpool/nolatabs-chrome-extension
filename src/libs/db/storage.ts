@@ -6,6 +6,8 @@ import {Repository} from 'src/models/git';
 import Result, {err, ok} from 'true-myth/result';
 import {Unit} from 'true-myth';
 import {migrateLegacyDatabase, MigrationDecision} from 'src/libs/db/migrate_legacy_database';
+import {parseDeviceSettings, parseRepositoryData, previewRepositories, restoreRepositories} from 'src/libs/db/restore_repositories';
+import type {BackupSections} from 'src/libs/handlers/backup_restore';
 
 interface UserInfo {
     username: string,
@@ -196,6 +198,31 @@ export const exportStorage = async (): Promise<Record<string, unknown[]>> => {
         await Promise.all(db.tables.map(async (table) => [table.name, await table.toArray()]))
     ));
 };
+
+const repositoryTableNames = ['repos', 'branches', 'commits', 'commitsParents', 'additions', 'deletions', 'tabs', 'userSettings'] as const;
+
+export async function reviewRepositoryRestore(sections: BackupSections) {
+    await dbReady;
+    const incoming = parseRepositoryData(sections);
+    const deviceSettings = parseDeviceSettings(sections);
+    const tables = repositoryTableNames.map(name => db.table(name));
+    const current = await db.transaction('r', tables, async () => Object.fromEntries(
+        await Promise.all(tables.map(async table => [`storage:${table.name}`, await table.toArray()]))
+    ));
+    const preview = previewRepositories(incoming, parseRepositoryData(current));
+    preview.hasDeviceSettings = !!deviceSettings;
+    return {incoming, deviceSettings, expectedLocal: JSON.stringify(current), preview};
+}
+
+export async function applyRepositoryRestore(
+    review: Awaited<ReturnType<typeof reviewRepositoryRestore>>,
+    decisions: Record<string, 'keep-local' | 'keep-both'>,
+    restoreDeviceSettings: boolean,
+): Promise<void> {
+    await dbReady;
+    if (restoreDeviceSettings && !review.deviceSettings) throw new Error('Backup has no device settings');
+    await restoreRepositories(db, review.incoming, review.expectedLocal, decisions, restoreDeviceSettings ? review.deviceSettings : undefined);
+}
 
 export const countCommitsSince = async (timestamp: number): Promise<number> => {
     await dbReady;

@@ -7,7 +7,7 @@ import {fetchMe, getCloudCredentials, getMlsSnapshot, setMlsSnapshot, getPending
 import * as crypto from "src/libs/handlers/cryptography";
 import {authenticate} from "src/libs/handlers/local_auth";
 import * as cloud from "src/libs/api/cloud";
-import {backupNow, getBackupStatus, getPreferences, runScheduledBackup, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
+import {backupNow, clearPendingRestore, getBackupStatus, getPreferences, listBackupVersions, restoreBackup, reviewBackup, runScheduledBackup, saveBackupSchedule, savePreferences} from "src/libs/handlers/backup";
 import {CloudDevice} from "src/wasm/crypto/pkg/crypto.js";
 import {storageMigrationReady, resolveStorageMigration} from "src/libs/db/storage";
 import {stateMigrationReady, resolveStateMigration} from "src/libs/db/state";
@@ -239,6 +239,7 @@ const router = async (message: Message) => {
                 }
                 break
             case "logout":
+                clearPendingRestore();
                 const snapshot = await crypto.isLoggedIn() ? crypto.captureMlsSnapshot() : undefined;
                 if (snapshot) await setMlsSnapshot(snapshot);
                 await crypto.logOut();
@@ -367,6 +368,16 @@ const router = async (message: Message) => {
                 break;
             case "backupnow":
                 await backupNow();
+                response = {success: true};
+                break;
+            case "backuplist":
+                response = {success: true, versions: await listBackupVersions()};
+                break;
+            case "backupreview":
+                response = {success: true, ...await reviewBackup(message.id)};
+                break;
+            case "backuprestore":
+                await restoreBackup(message.reviewId, message.decisions, message.restoreDeviceSettings);
                 response = {success: true};
                 break;
             case "backupstatus":
