@@ -50,7 +50,7 @@ const PreferenceSettings: React.FC = () => {
         send({kind: "preferencessave", preferences});
     }}>
         <h2>Preferences</h2>
-        <p>Saved to your cloud account. Auto-commit and auto-pull do not run in the extension yet.</p>
+        <p>Saved to your cloud account. Auto-commit and the auto-pull schedule do not run in the extension yet. Each backup automatically syncs changes from other devices.</p>
         <fieldset disabled={!loaded || busy}>
             <label>Command style
                 <select value={preferences.preferred_command_style}

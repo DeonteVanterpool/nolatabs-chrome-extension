@@ -92,6 +92,18 @@ test('rejects differing data for the same commit and rolls back failed restores'
     expect(db.data()).toEqual(local);
 });
 
+test('does not copy restored branch aliases back when their tip is already local', async () => {
+    const {local, backup} = fixture();
+    backup['storage:branches'].push({id: 'restored-id', name: 'main-restored', repoId: 'repo', tip: 'old'});
+    const db = database(local);
+    await restoreRepositories(db, parseRepositoryData(backup), JSON.stringify(local), {branch: 'keep-both'});
+    expect(db.data()['storage:branches']).toEqual(expect.arrayContaining([
+        expect.objectContaining({id: 'branch', name: 'main', tip: 'old'}),
+        expect.objectContaining({name: 'main-restored', tip: 'new'}),
+    ]));
+    expect(db.data()['storage:branches']).toHaveLength(2);
+});
+
 test('restores device settings only when selected', async () => {
     const {local, backup} = fixture();
     backup['storage:userSettings'][0].devMode = true;

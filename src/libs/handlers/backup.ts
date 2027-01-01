@@ -1,7 +1,7 @@
-import {AccountSettings, ApiClient, UpdateAccountSettings} from '../api/client';
-import {applyRepositoryRestore, countCommitsSince, exportStorage, getCloudCredentials, reviewRepositoryRestore, setMlsSnapshot} from '../db/storage';
+import {AccountSettings, ApiClient, IncrementalBackup, UpdateAccountSettings} from '../api/client';
+import {applyRepositoryRestore, CloudCredentials, countCommitsSince, exportStorage, getCloudCredentials, reviewRepositoryRestore, setMlsSnapshot} from '../db/storage';
 import {exportState} from '../db/state';
-import {BackupChoice, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
+import {BackupChoice, BackupSections, legacyBackupId, reconstructBackup, reconstructLegacyBackup} from './backup_restore';
 import * as crypto from './cryptography';
 
 // The server limits request bodies to 1 MiB and bytes are sent as a JSON number array.
@@ -10,6 +10,7 @@ const MIN_INTERVAL_MS = 60_000;
 const RETRY_DELAY_MS = 5 * 60_000;
 const SETTINGS_TTL_MS = 5 * 60_000;
 const STATE_KEY = 'backupState';
+const SYNC_STATE_KEY = 'backupSyncState';
 
 export type BackupSchedule = {
     behaviour: AccountSettings['auto_push_behaviour'];
@@ -27,6 +28,11 @@ type BackupState = {
     headId?: string;
     sectionHashes?: Record<string, string>;
     chainDepth?: number;
+};
+
+type BackupSyncState = {
+    accountId: string;
+    syncedDevices: Record<string, string>;
 };
 
 const client = new ApiClient();
@@ -60,6 +66,70 @@ async function readState(accountId: string): Promise<BackupState | undefined> {
     return state?.accountId === accountId ? state : undefined;
 }
 
+async function readSyncState(accountId: string): Promise<BackupSyncState | undefined> {
+    const state: BackupSyncState | undefined = (await chrome.storage.local.get(SYNC_STATE_KEY))[SYNC_STATE_KEY] as BackupSyncState | undefined;
+    return state?.accountId === accountId ? state : undefined;
+}
+
+async function mergeSyncedSections(sections: BackupSections): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const review = await reviewRepositoryRestore(sections);
+        const decisions: Record<string, 'keep-local' | 'keep-both'> = {};
+        for (const conflict of review.preview.conflicts) {
+            // Automatic sync must never discard either side of a diverged branch.
+            decisions[conflict.id] = 'keep-both';
+        }
+        try {
+            await applyRepositoryRestore(review, decisions, false);
+            return;
+        } catch (error) {
+            if (attempt < 2 && error instanceof Error && error.message === 'Local data changed. Review the backup again.') {
+                continue;
+            }
+            throw error;
+        }
+    }
+}
+
+/** Merges the newest backup from every other device using the backup endpoints. */
+async function syncRemoteBackups(credentials: CloudCredentials): Promise<void> {
+    const listed = await client.listIncrementalBackups().catch(error => {
+        console.error('Could not check backups for automatic sync', error instanceof Error ? error.message : String(error));
+        return undefined;
+    });
+    if (!listed) return;
+    if (listed.isErr) {
+        console.error('Could not check backups for automatic sync', listed.error);
+        return;
+    }
+
+    const latestByDevice = new Map<string, IncrementalBackup>();
+    for (const version of listed.value) {
+        if (version.device_id === credentials.deviceId) continue;
+        const current = latestByDevice.get(version.device_id);
+        if (!current || Date.parse(version.created) > Date.parse(current.created)) {
+            latestByDevice.set(version.device_id, version);
+        }
+    }
+    if (latestByDevice.size === 0) return;
+
+    const syncState = await readSyncState(credentials.accountId);
+    const syncedDevices = {...(syncState?.syncedDevices ?? {})};
+    for (const [deviceId, version] of latestByDevice) {
+        if (syncedDevices[deviceId] === version.id) continue;
+        try {
+            const sections = await reconstructBackup(client, listed.value, version.id);
+            await mergeSyncedSections(sections);
+            syncedDevices[deviceId] = version.id;
+            await chrome.storage.local.set({
+                [SYNC_STATE_KEY]: {accountId: credentials.accountId, syncedDevices} satisfies BackupSyncState,
+            });
+        } catch (error) {
+            console.error(`Could not automatically sync backup from device ${deviceId}`, error instanceof Error ? error.message : String(error));
+        }
+    }
+}
+
 async function fetchSettings(accountId: string): Promise<AccountSettings> {
     if (cachedSettings?.accountId === accountId && Date.now() - cachedSettings.fetchedAt < SETTINGS_TTL_MS) {
         return cachedSettings.value;
@@ -70,12 +140,16 @@ async function fetchSettings(accountId: string): Promise<AccountSettings> {
     return result.value;
 }
 
-async function performBackup(accountId: string, onlyIfChanged: boolean): Promise<void> {
+async function performBackup(credentials: CloudCredentials, onlyIfChanged: boolean): Promise<void> {
+    await syncRemoteBackups(credentials);
+
+    const {accountId} = credentials;
     const snapshot = crypto.captureMlsSnapshot();
     if (snapshot) await setMlsSnapshot(snapshot);
 
     const local: Record<string, unknown> = await chrome.storage.local.get(null);
     delete local[STATE_KEY];
+    delete local[SYNC_STATE_KEY];
     const storage = await exportStorage();
     const sections: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(storage).map(([name, value]) => [`storage:${name}`, value])),
@@ -134,8 +208,8 @@ async function performBackup(accountId: string, onlyIfChanged: boolean): Promise
 
 export function backupNow(): Promise<void> {
     return exclusively(async () => {
-        const {accountId} = await requireCredentials();
-        await performBackup(accountId, false);
+        const credentials = await requireCredentials();
+        await performBackup(credentials, false);
     });
 }
 
@@ -216,7 +290,7 @@ export function runScheduledBackup(): Promise<void> {
             } else {
                 return;
             }
-            await performBackup(credentials.accountId, true);
+            await performBackup(credentials, true);
         } catch (error) {
             lastFailureAt = Date.now();
             throw error;

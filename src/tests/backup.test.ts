@@ -18,7 +18,7 @@ jest.mock('../libs/api/client', () => ({
 jest.mock('../libs/db/storage', () => ({
     countCommitsSince: jest.fn(),
     exportStorage: jest.fn(),
-    getCloudCredentials: jest.fn(async () => ({accountId: 'account'})),
+    getCloudCredentials: jest.fn(async () => ({accountId: 'account', deviceId: 'device'})),
     setMlsSnapshot: jest.fn(),
     reviewRepositoryRestore: jest.fn(),
     applyRepositoryRestore: jest.fn(),
@@ -46,12 +46,16 @@ let plaintext: string;
 
 beforeEach(() => {
     jest.clearAllMocks();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
     stored = {preference: 'kept'};
     (globalThis as any).chrome = {storage: {local: {
         get: jest.fn(async () => ({...stored})),
         set: jest.fn(async (values) => Object.assign(stored, values)),
     }}};
     db.exportStorage.mockResolvedValue({tabs: [{url: 'https://example.test'}], userInfo: [{key: new Uint8Array([1, 2])}]});
+    db.reviewRepositoryRestore.mockReset();
+    db.applyRepositoryRestore.mockReset();
+    mockList.mockResolvedValue({isErr: false, value: []});
     crypto.hasBackupKey.mockReturnValue(true);
     crypto.captureMlsSnapshot.mockReset();
     crypto.encryptBackup.mockImplementation((data: Uint8Array) => {
@@ -61,6 +65,10 @@ beforeEach(() => {
     mockUpload.mockResolvedValue({isErr: false});
     mockStart.mockResolvedValue({isErr: false});
     mockFinish.mockResolvedValue({isErr: false});
+});
+
+afterEach(() => {
+    jest.restoreAllMocks();
 });
 
 test('encrypts all local data and uploads it in parts', async () => {
@@ -147,6 +155,73 @@ test('backs up fresh device state even if other data is unchanged', async () => 
     await runScheduledBackup();
     expect(mockFinish).toHaveBeenCalledTimes(2);
     now.mockRestore();
+});
+
+test('automatically syncs the newest backup from each other device before uploading', async () => {
+    const versions = [
+        {id: 'own', device_id: 'device', parent_id: null, created: '2027-01-03T00:00:00Z', part_count: 1},
+        {id: 'other-old', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1},
+        {id: 'other-new', device_id: 'other', parent_id: 'other-old', created: '2027-01-02T00:00:00Z', part_count: 1},
+        {id: 'third', device_id: 'third', parent_id: null, created: '2027-01-01T12:00:00Z', part_count: 1},
+    ];
+    mockList.mockResolvedValue({isErr: false, value: versions});
+    const sections = {'storage:repos': []};
+    mockReconstruct.mockImplementation(async (_client: unknown, _versions: unknown, id: string) => id === 'other-new' ? sections : {});
+    db.reviewRepositoryRestore.mockResolvedValue({preview: {conflicts: [{id: 'branch'}]}});
+    await backupNow();
+
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'other-new');
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'third');
+    expect(mockReconstruct).not.toHaveBeenCalledWith(expect.anything(), versions, 'own');
+    expect(db.applyRepositoryRestore).toHaveBeenCalledWith(
+        expect.objectContaining({preview: {conflicts: [{id: 'branch'}]}}),
+        {branch: 'keep-both'},
+        false,
+    );
+    expect(db.applyRepositoryRestore).toHaveBeenCalledTimes(2);
+    expect(mockStart).toHaveBeenCalledTimes(1);
+
+    mockReconstruct.mockClear();
+    await backupNow();
+    expect(mockReconstruct).not.toHaveBeenCalled();
+    expect((stored.backupSyncState as {syncedDevices: Record<string, string>}).syncedDevices)
+        .toEqual({other: 'other-new', third: 'third'});
+
+    versions.splice(2, 1, {...versions[2], id: 'other-newest', parent_id: 'other-new', created: '2027-01-04T00:00:00Z'});
+    await backupNow();
+    expect(mockReconstruct).toHaveBeenCalledTimes(1);
+    expect(mockReconstruct).toHaveBeenCalledWith(expect.anything(), versions, 'other-newest');
+});
+
+test('continues backing up when automatic sync fails and retries later', async () => {
+    const versions = [{id: 'remote', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1}];
+    mockList.mockResolvedValue({isErr: false, value: versions});
+    mockReconstruct.mockRejectedValueOnce(new Error('damaged backup'));
+    db.reviewRepositoryRestore.mockResolvedValue({preview: {conflicts: []}});
+    await backupNow();
+    expect(mockStart).toHaveBeenCalledTimes(1);
+    expect(db.applyRepositoryRestore).not.toHaveBeenCalled();
+
+    await backupNow();
+    expect(mockReconstruct).toHaveBeenCalledTimes(2);
+    expect(db.applyRepositoryRestore).toHaveBeenCalledWith(
+        expect.objectContaining({preview: {conflicts: []}}), {}, false,
+    );
+    expect(mockStart).toHaveBeenCalledTimes(2);
+});
+
+test('retries automatic sync if local data changes during the merge', async () => {
+    const versions = [{id: 'remote', device_id: 'other', parent_id: null, created: '2027-01-01T00:00:00Z', part_count: 1}];
+    mockList.mockResolvedValue({isErr: false, value: versions});
+    mockReconstruct.mockResolvedValue({});
+    db.reviewRepositoryRestore.mockResolvedValue({preview: {conflicts: []}});
+    db.applyRepositoryRestore
+        .mockRejectedValueOnce(new Error('Local data changed. Review the backup again.'))
+        .mockResolvedValueOnce(undefined);
+    await backupNow();
+    expect(db.reviewRepositoryRestore).toHaveBeenCalledTimes(2);
+    expect(db.applyRepositoryRestore).toHaveBeenCalledTimes(2);
+    expect(mockStart).toHaveBeenCalledTimes(1);
 });
 
 test('rejects a restore if another review replaced its preview', async () => {

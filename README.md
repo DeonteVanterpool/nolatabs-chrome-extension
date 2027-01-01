@@ -22,6 +22,14 @@ Older versions remain available. Automatic backup only runs while the extension
 is unlocked. When cloud device state is active, scheduled backups may upload
 an updated device-state section even if the other data has not changed.
 
+Each backup also automatically syncs with the account's other devices using the
+same backup endpoints. Before uploading, the newest backup from each other
+device is reconstructed and its repository history is merged into local data.
+Diverged branches are kept as separate `-restored` branches instead of replacing
+local branches. Automatic sync does not change device credentials, window state,
+device settings, or other extension storage. A failed remote sync does not block
+the local backup and is retried on the next backup.
+
 On another approved device using the same account and password, load backups,
 select a version, and review it before restoring repository history. Conflicting
 branches can be kept locally or restored as separate branches. Device

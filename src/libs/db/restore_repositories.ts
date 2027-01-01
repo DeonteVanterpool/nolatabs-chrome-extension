@@ -212,6 +212,12 @@ export async function restoreRepositories(
             const existing = findBranch(local, branch);
             if (existing && existing.repoId === branch.repoId && existing.tip === branch.tip) continue;
             if (existing && decisions[branch.id] === 'keep-local') continue;
+            // A restored branch copied back from another device adds no history if its tip is
+            // already reachable from a local branch in the same repository.
+            if (/-restored(?:-\d+)?$/.test(branch.name) &&
+                local.branches.some(currentBranch => currentBranch.repoId === branch.repoId && currentBranch.tip === branch.tip)) {
+                continue;
+            }
             const restoredPrefix = `${branch.name}-restored`;
             if (existing && local.branches.some(currentBranch =>
                 currentBranch.repoId === branch.repoId && currentBranch.tip === branch.tip &&
