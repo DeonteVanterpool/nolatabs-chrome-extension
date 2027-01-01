@@ -3,6 +3,7 @@ import type {BackupScheduleMessage, Message} from 'src/models/messages';
 import type {BackupSchedule, BackupStatus} from 'src/libs/handlers/backup';
 import type {BackupChoice} from 'src/libs/handlers/backup_restore';
 import type {RestorePreview} from 'src/libs/db/restore_repositories';
+import type {DeviceInfo} from 'src/libs/api/cloud';
 
 type Reply = {success: boolean; error?: string; status?: BackupStatus; versions?: BackupChoice[]; preview?: RestorePreview; reviewId?: string; code?: string};
 
@@ -20,6 +21,8 @@ const BackupSettings: React.FC = () => {
     const [reviewId, setReviewId] = useState("");
     const [decisions, setDecisions] = useState<Record<string, 'keep-local' | 'keep-both'>>({});
     const [restoreDeviceSettings, setRestoreDeviceSettings] = useState(false);
+    /** Device names by id, used to label backup versions. */
+    const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
 
     const send = async (request: Message, done: string) => {
         setBusy(true);
@@ -52,6 +55,13 @@ const BackupSettings: React.FC = () => {
         chrome.runtime.sendMessage({kind: "backupcode"} satisfies Message)
             .then((reply: Reply) => {
                 if (reply?.success && reply.code) setBackupCode(reply.code);
+            })
+            .catch(() => {});
+        chrome.runtime.sendMessage({kind: "clouddevices"} satisfies Message)
+            .then((reply: {success?: boolean; devices?: DeviceInfo[]}) => {
+                if (reply?.success && reply.devices) {
+                    setDeviceNames(Object.fromEntries(reply.devices.map(device => [device.device_id, device.name])));
+                }
             })
             .catch(() => {});
     }, []);
@@ -146,9 +156,9 @@ const BackupSettings: React.FC = () => {
         {message && <p role="status">{message}</p>}
       </form>
       <section>
-        <h3>Backup code</h3>
-        {backupCode && <p>Backup code: <strong>{backupCode}</strong></p>}
-        <p>Share this code out of band. It is included in encrypted backups and stays the same until a new device is added.</p>
+        <h3>Device pairing code</h3>
+        {backupCode && <p>Device pairing code: <strong>{backupCode}</strong></p>}
+        <p>Share this code out of band to add and approve new devices on your account. It stays the same until a new device is added.</p>
       </section>
       <section>
         <h3>Restore repository history</h3>
@@ -159,7 +169,7 @@ const BackupSettings: React.FC = () => {
             <label>Backup version
                 <select value={selected} onChange={event => { setSelected(event.target.value); setPreview(undefined); setReviewId(""); }}>
                     {versions.map(version => <option key={version.id} value={version.id}>
-                        {new Date(version.created).toLocaleString()} - device {version.device_id ?? 'unknown'} ({version.kind})
+                        {new Date(version.created).toLocaleString()} - device {version.device_id ? deviceNames[version.device_id] ?? version.device_id : 'unknown'} ({version.kind})
                     </option>)}
                 </select>
             </label>

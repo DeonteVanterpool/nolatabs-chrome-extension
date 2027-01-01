@@ -48,33 +48,26 @@
     position: absolute;
     right: 12px;
     bottom: 8px;
-    display: block;
-    width: auto;
-    height: auto;
-    padding: 0;
-    border: none;
-    border-radius: 0;
-    background: transparent;
     color: gray;
-    font: inherit;
     font-size: 12px;
     line-height: 1.4;
     text-align: right;
-    cursor: pointer;
-}
-
-.settings-dismiss:hover,
-.settings-dismiss:focus-visible {
-    color: var(--foreground);
-}
-
-.settings-dismiss:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: 2px;
+    white-space: nowrap;
 }
 
 .settings-dismiss-key {
     text-decoration: underline;
+    cursor: pointer;
+}
+
+.settings-dismiss-key:hover,
+.settings-dismiss-key:focus-visible {
+    color: var(--foreground);
+}
+
+.settings-dismiss-key:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
 }
 
 .settings-panel h2 {

@@ -1,9 +1,9 @@
 /**
- * Locally generated six-digit backup code.
+ * Locally generated six-digit device pairing code.
  *
  * The plaintext code is kept in chrome.storage.local so it can be shown to the
- * user and included in encrypted backups (via the extensionStorage section).
- * It stays the same across restarts and backups until a new device is added.
+ * user when adding or approving new devices. It stays the same across restarts
+ * until a new device is added.
  */
 export const BACKUP_CODE_KEY = 'backupCode';
 

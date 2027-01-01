@@ -5,10 +5,11 @@ import './Main.css'
 import Sidebar from '../components/Sidebar/Sidebar';
 import {useNavigate} from 'react-router-dom';
 import CommandPalette from '../components/CommandPalette';
-import {Command, OpenRepoMessage, RenderMermaidMessage, WindowStateMessage} from 'src/models/messages';
+import {Command, OpenRepoMessage, RenderMermaidMessage, WindowStateMessage, CloudStatusMessage} from 'src/models/messages';
 import * as db from 'src/libs/db/storage';
 import {Repository} from 'src/models/git';
 import type {WindowState} from 'src/libs/db/state';
+import type {CloudStatus} from 'src/libs/api/cloud';
 import Settings from './Settings/Settings';
 
 interface Props {}
@@ -167,6 +168,39 @@ const Main: React.FC<Props> = () => {
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [showSettings]);
+
+    const [cloudLabel, setCloudLabel] = useState("(Local)");
+    const applyCloudStatus = (status?: CloudStatus) => {
+        if (!status) return;
+        setCloudLabel(status.connected
+            ? `${status.account?.username ?? "Cloud account"} (Cloud)`
+            : "(Local)");
+    };
+    useEffect(() => {
+        let active = true;
+        const refreshCloudStatus = async () => {
+            try {
+                const reply: {success: boolean} & CloudStatus = await chrome.runtime.sendMessage({
+                    kind: "cloudstatus"
+                } satisfies CloudStatusMessage);
+                if (active && reply?.success) applyCloudStatus(reply);
+            } catch {
+                // The background is busy; hook messages refresh the badge later.
+            }
+        };
+        void refreshCloudStatus();
+        const callBack = (message: {kind?: string; status?: CloudStatus}) => {
+            if (!active) return;
+            if (message.kind === "hookCloudStatus") applyCloudStatus(message.status);
+            if (message.kind === "hookLoggedIn") void refreshCloudStatus();
+        };
+        chrome.runtime.onMessage.addListener(callBack);
+        return () => {
+            active = false;
+            chrome.runtime.onMessage.removeListener(callBack);
+        };
+    }, []);
+
     return (
         <div className="Main">
             <Sidebar
@@ -189,6 +223,7 @@ const Main: React.FC<Props> = () => {
                         : "No repository open in this window. Select a repository to open it."}
                 </div>
             </div>
+            <div className="cloud-badge">{cloudLabel}</div>
             {showSettings && <div className="settings-modal">
                 <Settings onClose={() => {
                     setShowSettings(false);

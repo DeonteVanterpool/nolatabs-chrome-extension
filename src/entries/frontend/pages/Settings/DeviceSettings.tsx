@@ -1,5 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import * as user from 'src/libs/handlers/user';
+import {CloudDevicesMessage, CloudRenameDeviceMessage} from 'src/models/messages';
+import type {DeviceInfo} from 'src/libs/api/cloud';
 import type {CommitMode, UserSettings} from 'src/models/user';
 
 const DeviceSettings: React.FC = () => {
@@ -7,12 +9,30 @@ const DeviceSettings: React.FC = () => {
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
+    const [deviceConnected, setDeviceConnected] = useState(false);
+    const [ownDeviceId, setOwnDeviceId] = useState("");
+    const [deviceName, setDeviceName] = useState("");
+    const [deviceMessage, setDeviceMessage] = useState("");
+    const [deviceError, setDeviceError] = useState("");
+    const [deviceBusy, setDeviceBusy] = useState(false);
 
     useEffect(() => {
         user.fetchSettings().then(
             (result) => result.isOk ? setSettings(result.value) : setError(result.error),
             () => setError("Could not load settings."),
         );
+        chrome.runtime.sendMessage({kind: "clouddevices"} satisfies CloudDevicesMessage)
+            .then((reply: {success?: boolean; connected?: boolean; ownDeviceId?: string; devices?: DeviceInfo[]}) => {
+                if (!reply?.success || !reply.connected) {
+                    setDeviceConnected(false);
+                    return;
+                }
+                const own = (reply.devices ?? []).find((device) => device.device_id === reply.ownDeviceId);
+                setDeviceConnected(true);
+                setOwnDeviceId(reply.ownDeviceId ?? own?.device_id ?? "");
+                setDeviceName(own?.name ?? reply.ownDeviceId ?? "");
+            })
+            .catch(() => setDeviceConnected(false));
     }, []);
 
     const change = (changes: Partial<UserSettings>) => {
@@ -35,8 +55,44 @@ const DeviceSettings: React.FC = () => {
         }
     };
 
+    const saveDeviceName = async () => {
+        const name = deviceName.trim();
+        if (!name) {
+            setDeviceError("Enter a device name.");
+            return;
+        }
+        setDeviceBusy(true);
+        setDeviceError("");
+        setDeviceMessage("");
+        try {
+            const reply: {success: boolean; error?: string; name?: string} = await chrome.runtime.sendMessage({
+                kind: "clouddevicerename", deviceId: ownDeviceId, name
+            } satisfies CloudRenameDeviceMessage);
+            if (!reply.success) setDeviceError(reply.error || "Could not save the device name.");
+            else {
+                setDeviceName(reply.name ?? name);
+                setDeviceMessage("Device name saved.");
+            }
+        } catch {
+            setDeviceError("Could not contact the extension.");
+        } finally {
+            setDeviceBusy(false);
+        }
+    };
+
     return <form onSubmit={save}>
         <h2>This device</h2>
+        <section>
+            <h3>Cloud device name</h3>
+            {deviceConnected ? <>
+                <label>Device name
+                    <input value={deviceName} maxLength={64} onChange={(event) => setDeviceName(event.target.value)} />
+                </label>
+                <button type="button" disabled={deviceBusy} onClick={saveDeviceName}>Save device name</button>
+            </> : <p>Link a cloud account to name this device.</p>}
+            {deviceError && <p role="alert">{deviceError}</p>}
+            {deviceMessage && <p role="status">{deviceMessage}</p>}
+        </section>
         <p>Stored only in this browser. These local device preferences are not used yet; scheduled commits and backups use the cloud account settings.</p>
         {settings && <fieldset disabled={busy}>
             <label className="checkbox">

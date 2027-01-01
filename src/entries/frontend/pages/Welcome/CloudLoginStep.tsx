@@ -1,4 +1,4 @@
-import React, {FormEvent, useState} from "react";
+import React, {FormEvent, useEffect, useState} from "react";
 import LogoIcon from 'src/assets/img/logo.svg';
 import BackIcon from 'src/assets/img/back-arrow.svg';
 import Button from "../../components/Button/Button";
@@ -78,6 +78,15 @@ const CloudLoginStep: React.FC<Props> = ({select, form, setform}) => {
             setBusy(false);
         }
     };
+
+    // Keep checking for device approval while the request is pending.
+    useEffect(() => {
+        if (!pending || busy) return;
+        const timer = setInterval(() => {
+            if (!busy) void checkApproval();
+        }, 5000);
+        return () => clearInterval(timer);
+    }, [pending, busy]);
 
     const goBack = async () => {
         if (busy) return;
