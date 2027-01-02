@@ -134,3 +134,31 @@
     opacity: 0.5;
     cursor: default;
 }
+
+.subscription-plans {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 12px;
+    width: 100%;
+}
+
+.subscription-plan {
+    flex: 1;
+    min-width: 200px;
+    box-sizing: border-box;
+    padding: 12px;
+    border: 1px solid grey;
+    border-radius: var(--border-radius);
+}
+
+.subscription-plan h4 {
+    margin: 0 0 4px;
+    padding: 0;
+}
+
+.subscription-price {
+    margin: 0 0 8px;
+    color: var(--foreground);
+    font-weight: 700;
+}

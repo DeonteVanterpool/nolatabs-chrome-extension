@@ -318,10 +318,10 @@ async function pullIfTimerDue(credentials: CloudCredentials, settings: AccountSe
     await syncRemoteBackups(credentials);
 }
 
-/** Backs up if the account's push settings say one is due. Does nothing while locked. */
-export function runScheduledBackup(): Promise<void> {
+/** Backs up if the account's push settings say one is due. Does nothing while locked or without premium. */
+export function runScheduledBackup(premium: boolean = true): Promise<void> {
     return exclusively(async () => {
-        if (!await crypto.isLoggedIn() || !crypto.hasBackupKey()) return;
+        if (!premium || !await crypto.isLoggedIn() || !crypto.hasBackupKey()) return;
         const now = Date.now();
         if (now - lastFailureAt < RETRY_DELAY_MS) return;
         const credentials = await getCloudCredentials();
@@ -338,8 +338,11 @@ export function runScheduledBackup(): Promise<void> {
     });
 }
 
-/** Runs auto-pull, auto-commit, and auto-push according to the account preferences. */
-export function runScheduledTasks(): Promise<void> {
+/**
+ * Runs auto-pull, auto-commit, and auto-push according to the account
+ * preferences. Auto-commit is free; pulls and pushes need premium.
+ */
+export function runScheduledTasks(premium: boolean = true): Promise<void> {
     return exclusively(async () => {
         if (!await crypto.isLoggedIn() || !crypto.hasBackupKey()) return;
         const credentials = await getCloudCredentials();
@@ -353,16 +356,18 @@ export function runScheduledTasks(): Promise<void> {
             return;
         }
 
-        try {
-            await pullIfTimerDue(credentials, settings, now);
-        } catch (error) {
-            console.error('Automatic pull failed', error instanceof Error ? error.message : String(error));
+        if (premium) {
+            try {
+                await pullIfTimerDue(credentials, settings, now);
+            } catch (error) {
+                console.error('Automatic pull failed', error instanceof Error ? error.message : String(error));
+            }
         }
 
         let pulledForCommit = false;
         try {
             const committed = await runAutoCommit(credentials.accountId, settings, now);
-            if (committed && settings.auto_pull_behaviour === 'on') {
+            if (committed && premium && settings.auto_pull_behaviour === 'on') {
                 try {
                     await syncRemoteBackups(credentials);
                     pulledForCommit = true;
@@ -374,7 +379,7 @@ export function runScheduledTasks(): Promise<void> {
             console.error('Automatic commit failed', error instanceof Error ? error.message : String(error));
         }
 
-        if (now - lastFailureAt < RETRY_DELAY_MS) return;
+        if (!premium || now - lastFailureAt < RETRY_DELAY_MS) return;
         try {
             await pushIfDue(credentials, settings, now, pulledForCommit);
             lastFailureAt = 0;

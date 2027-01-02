@@ -172,9 +172,12 @@ const Main: React.FC<Props> = () => {
     const [cloudLabel, setCloudLabel] = useState("(Local)");
     const applyCloudStatus = (status?: CloudStatus) => {
         if (!status) return;
-        setCloudLabel(status.connected
-            ? `${status.account?.username ?? "Cloud account"} (Cloud)`
-            : "(Local)");
+        if (!status.connected) {
+            setCloudLabel("(Local)");
+            return;
+        }
+        const tier = status.account?.subscription?.premium ? "Premium" : "Free";
+        setCloudLabel(`${status.account?.username ?? "Cloud account"} (Cloud · ${tier})`);
     };
     useEffect(() => {
         let active = true;

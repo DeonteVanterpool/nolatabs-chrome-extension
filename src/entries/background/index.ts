@@ -39,7 +39,11 @@ chrome.runtime.onInstalled.addListener(async () => {
 watchDuplicateTabs();
 
 setInterval(() => {
-    runScheduledTasks().catch((error) => console.error("Scheduled automation failed", cloud.errorMessage(error)));
+    void (async () => {
+        // Auto-commit is free; automatic backup pull/push needs premium.
+        runScheduledTasks(await hasActivePremium())
+            .catch((error) => console.error("Scheduled automation failed", cloud.errorMessage(error)));
+    })();
 }, 5_000);
 
 function noteTabChange() {
@@ -170,6 +174,25 @@ async function verifiedCloudRequests(credentials: CloudCredentials): Promise<clo
     return requests;
 }
 
+/** Cached premium state; refreshed by `currentCloudStatus` and the 60s poll. */
+let premiumCache: {premium: boolean; at: number} | undefined;
+
+/** True while the account's premium plan is active, cached for 60s. */
+export async function hasActivePremium(): Promise<boolean> {
+    const now = Date.now();
+    if (premiumCache && now - premiumCache.at < 60_000) return premiumCache.premium;
+    const credentials = await getCloudCredentials();
+    if (!credentials || !await crypto.isLoggedIn()) return false;
+    try {
+        const account = await cloud.fetchAccount();
+        premiumCache = {premium: !!account.subscription?.premium, at: now};
+    } catch (error) {
+        console.warn("Could not load premium status", cloud.errorMessage(error));
+        return false;
+    }
+    return premiumCache.premium;
+}
+
 /** The cloud state shown in the UI, from local state plus the authenticated API. */
 async function currentCloudStatus(): Promise<cloud.CloudStatus> {
     const credentials = await getCloudCredentials();
@@ -183,6 +206,10 @@ async function currentCloudStatus(): Promise<cloud.CloudStatus> {
     if (await crypto.isLoggedIn()) {
         try {
             status.account = await cloud.fetchAccount();
+            if (credentials) {
+                // Keep the scheduling gate cheap: reuse the account fetch.
+                premiumCache = {premium: !!status.account.subscription?.premium, at: Date.now()};
+            }
         } catch (error) {
             console.warn("Could not load cloud account", cloud.errorMessage(error));
         }
@@ -597,10 +624,32 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                 await clearCloudCredentials();
                 crypto.clearPairingKey();
                 closeCloudEvents();
+                premiumCache = undefined;
                 broadcastCloudStatus();
                 response = {success: true};
                 break;
+            case "cloudpaymentconvert":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                if (!await getCloudCredentials()) throw new Error("Link a cloud account first");
+                {
+                    const subscription = await cloud.convertSubscription(message.to);
+                    premiumCache = {premium: subscription.premium, at: Date.now()};
+                    response = {success: true, subscription};
+                }
+                broadcastCloudStatus();
+                break;
+            case "cloudpaymentresume":
+                if (!await crypto.isLoggedIn()) throw new Error("Unlock the extension first");
+                if (!await getCloudCredentials()) throw new Error("Link a cloud account first");
+                {
+                    const subscription = await cloud.resumeSubscription();
+                    premiumCache = {premium: subscription.premium, at: Date.now()};
+                    response = {success: true, subscription};
+                }
+                broadcastCloudStatus();
+                break;
             case "backupnow":
+                if (!await hasActivePremium()) throw new Error("Backups require a premium account. Upgrade in Settings → Subscription.");
                 await backupNow();
                 response = {success: true};
                 break;
@@ -608,12 +657,15 @@ const router = async (message: Message, sender: chrome.runtime.MessageSender) =>
                 response = {success: true, code: await ensureBackupCode()};
                 break;
             case "backuplist":
+                if (!await hasActivePremium()) throw new Error("Backups require a premium account. Upgrade in Settings → Subscription.");
                 response = {success: true, versions: await listBackupVersions()};
                 break;
             case "backupreview":
+                if (!await hasActivePremium()) throw new Error("Backups require a premium account. Upgrade in Settings → Subscription.");
                 response = {success: true, ...await reviewBackup(message.id)};
                 break;
             case "backuprestore":
+                if (!await hasActivePremium()) throw new Error("Backups require a premium account. Upgrade in Settings → Subscription.");
                 await restoreBackup(message.reviewId, message.decisions, message.restoreDeviceSettings);
                 response = {success: true};
                 break;

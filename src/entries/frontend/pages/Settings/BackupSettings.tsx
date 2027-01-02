@@ -7,7 +7,13 @@ import type {DeviceInfo} from 'src/libs/api/cloud';
 
 type Reply = {success: boolean; error?: string; status?: BackupStatus; versions?: BackupChoice[]; preview?: RestorePreview; reviewId?: string; code?: string};
 
-const BackupSettings: React.FC = () => {
+interface Props {
+    /** Backups are a premium feature; when false a subscription prompt is shown. */
+    premium: boolean;
+    onSubscribe: () => void;
+}
+
+const BackupSettings: React.FC<Props> = ({premium, onSubscribe}: Props) => {
     const [schedule, setSchedule] = useState<BackupSchedule>();
     const [lastBackupAt, setLastBackupAt] = useState<number>();
     const [backupCode, setBackupCode] = useState("");
@@ -51,7 +57,7 @@ const BackupSettings: React.FC = () => {
     };
 
     useEffect(() => {
-        send({kind: "backupstatus"}, "");
+        if (premium) send({kind: "backupstatus"}, "");
         chrome.runtime.sendMessage({kind: "backupcode"} satisfies Message)
             .then((reply: Reply) => {
                 if (reply?.success && reply.code) setBackupCode(reply.code);
@@ -64,7 +70,7 @@ const BackupSettings: React.FC = () => {
                 }
             })
             .catch(() => {});
-    }, []);
+    }, [premium]);
 
     const save = (event: React.FormEvent) => {
         event.preventDefault();
@@ -128,6 +134,7 @@ const BackupSettings: React.FC = () => {
     };
 
     return <div>
+      {premium ? <>
       <form onSubmit={save}>
         <h2>Encrypted backups</h2>
         <button type="button" disabled={busy} onClick={() => send({kind: "backupnow"}, "Backup complete.")}>Back up now</button>
@@ -155,11 +162,6 @@ const BackupSettings: React.FC = () => {
         {error && <p role="alert">{error}</p>}
         {message && <p role="status">{message}</p>}
       </form>
-      <section>
-        <h3>Device pairing code</h3>
-        {backupCode && <p>Device pairing code: <strong>{backupCode}</strong></p>}
-        <p>Share this code out of band to add and approve new devices on your account. It stays the same until a new device is added.</p>
-      </section>
       <section>
         <h3>Restore repository history</h3>
         <p>Restore repositories, commits and branches from any device on this account. Account identity, device credentials, window state and other extension storage remain unchanged.</p>
@@ -195,6 +197,16 @@ const BackupSettings: React.FC = () => {
             </label>}
             <button type="button" disabled={busy || preview.conflicts.some(conflict => !decisions[conflict.id])} onClick={restore}>Restore repository history</button>
         </>}
+      </section>
+      </> : <section>
+        <h2>Encrypted backups</h2>
+        <p>Backups require a premium account. Upgrade to back up and sync your repositories.</p>
+        <button type="button" onClick={onSubscribe}>Go to Subscription</button>
+      </section>}
+      <section>
+        <h3>Device pairing code</h3>
+        {backupCode && <p>Device pairing code: <strong>{backupCode}</strong></p>}
+        <p>Share this code out of band to add and approve new devices on your account. It stays the same until a new device is added.</p>
       </section>
     </div>
 };
