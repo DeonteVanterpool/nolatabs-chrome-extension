@@ -29,6 +29,13 @@ test('authenticated requests sign the timestamp and body and use JSON authorizat
       id: '00000000-0000-4000-8000-000000000001',
       username: 'tester',
       verified: true,
+      subscription: {
+        premium: true,
+        plan: 'cloud sync',
+        paused: false,
+        paused_remaining_seconds: 0,
+        paid_until: '2027-02-01T00:00:00Z',
+      },
     }),
   });
   const client = new ApiClient('http://localhost:3892');
@@ -41,6 +48,13 @@ test('authenticated requests sign the timestamp and body and use JSON authorizat
       id: '00000000-0000-4000-8000-000000000001',
       username: 'tester',
       verified: true,
+      subscription: {
+        premium: true,
+        plan: 'cloud sync',
+        paused: false,
+        paused_remaining_seconds: 0,
+        paid_until: '2027-02-01T00:00:00Z',
+      },
     },
   });
   const [, options] = mockFetch.mock.calls[0] as [string, RequestInit];

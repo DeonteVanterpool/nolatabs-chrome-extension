@@ -2,8 +2,8 @@ import {CloudDevice, CloudLogin, CloudRegistration} from 'src/wasm/crypto/pkg/cr
 import {defaultBaseUrl} from './client';
 import * as crypto from '../handlers/cryptography';
 import type {CloudCredentials} from '../db/storage';
-import type {AccountInfo, DeviceInfo} from './client';
-export type {AccountInfo, DeviceInfo} from './client';
+import type {AccountInfo, DeviceInfo, SubscriptionStatus} from './client';
+export type {AccountInfo, DeviceInfo, SubscriptionStatus} from './client';
 import {
     ApprovalProof, EnrollmentProof, confirmationCode, createApprovalProof,
     createEnrollmentProof, verifyApprovalProof, verifyEnrollmentProof,
@@ -245,11 +245,24 @@ export async function listRequests(): Promise<DeviceRequest[]> {
     return request('/auth/cloud/device-requests', undefined, activeDevice);
 }
 
+/** Validates the subscription view returned by the payment endpoints. */
+function validSubscription(value: unknown): value is SubscriptionStatus {
+    if (typeof value !== 'object' || value === null) return false;
+    const subscription = value as SubscriptionStatus;
+    return typeof subscription.premium === 'boolean' &&
+        (subscription.plan === null || subscription.plan === 'cloud sync' ||
+            subscription.plan === 'sync collaborate') &&
+        typeof subscription.paused === 'boolean' &&
+        typeof subscription.paused_remaining_seconds === 'number' &&
+        (subscription.paid_until === null || typeof subscription.paid_until === 'string');
+}
+
 /** The account profile reported by the authenticated API. */
 export async function fetchAccount(): Promise<AccountInfo> {
     const account = await request<AccountInfo>('/auth/me', undefined, activeDevice);
     if (!validId(account.id) || typeof account.verified !== 'boolean' ||
-        !(account.username === null || typeof account.username === 'string')) {
+        !(account.username === null || typeof account.username === 'string') ||
+        !validSubscription(account.subscription)) {
         throw new Error('Invalid account response');
     }
     return account;
@@ -277,6 +290,26 @@ export async function renameDevice(deviceId: string, name: string): Promise<stri
     );
     if (typeof result?.name !== 'string') throw new Error('Invalid rename response');
     return result.name;
+}
+
+export type ConvertTarget = 'cloudsync' | 'synccollaborate' | 'free';
+
+/** Converts remaining premium time between plans, or pauses ("free") it. */
+export async function convertSubscription(to: ConvertTarget): Promise<import('./client').SubscriptionStatus> {
+    const status = await request<import('./client').SubscriptionStatus>(
+        '/payment/convert', {to}, activeDevice,
+    );
+    if (!validSubscription(status)) throw new Error('Invalid subscription response');
+    return status;
+}
+
+/** Resumes paused premium with its banked time. */
+export async function resumeSubscription(): Promise<import('./client').SubscriptionStatus> {
+    const status = await request<import('./client').SubscriptionStatus>(
+        '/payment/resume', {}, activeDevice, false, true, 'POST',
+    );
+    if (!validSubscription(status)) throw new Error('Invalid subscription response');
+    return status;
 }
 
 /** The cloud state shown in the settings and status UI. */
@@ -332,6 +365,9 @@ export function errorMessage(error: unknown): string {
         return 'Incorrect email or password, or manual recovery is required.';
     }
     if (error instanceof CloudError) {
+        if (error.status === 402) {
+            return 'This requires a premium account. Upgrade in Settings → Subscription.';
+        }
         const messages: Record<string, string> = {
             invalid_credentials: 'Incorrect email or password, or manual recovery is required.',
             email_unverified: 'Verify your email before logging in. A new verification email was sent.',

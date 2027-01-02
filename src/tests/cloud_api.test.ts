@@ -251,3 +251,33 @@ test('frees login state and never creates a device when password proof fails', a
     expect(makeDevice).not.toHaveBeenCalled();
     expect(freeLogin).toHaveBeenCalledTimes(1);
 });
+
+test('fetchAccount validates the subscription view', async () => {
+    const fetch = global.fetch as jest.Mock;
+    const freeSubscription = {premium: false, plan: null, paused: false, paused_remaining_seconds: 0, paid_until: null};
+    fetch.mockResolvedValueOnce(reply({id: accountId, username: 'tester', verified: true, subscription: freeSubscription}));
+    await expect(cloud.fetchAccount()).resolves.toMatchObject({username: 'tester'});
+
+    fetch.mockResolvedValueOnce(reply({id: accountId, username: 'tester', verified: true, subscription: {premium: false}}));
+    await expect(cloud.fetchAccount()).rejects.toThrow('Invalid account response');
+});
+
+test('convertSubscription and resumeSubscription sign POST requests and validate responses', async () => {
+    const fetch = global.fetch as jest.Mock;
+    const freeSubscription = {premium: false, plan: null, paused: false, paused_remaining_seconds: 0, paid_until: null};
+
+    fetch.mockResolvedValueOnce(reply({...freeSubscription, premium: true, plan: 'sync collaborate', paid_until: '2027-02-01T00:00:00Z'}));
+    const converted = await cloud.convertSubscription('synccollaborate');
+    expect(converted.premium).toBe(true);
+    expect(converted.plan).toBe('sync collaborate');
+    const [url, options] = fetch.mock.calls[0] as [URL, RequestInit];
+    expect(url.pathname).toBe('/payment/convert');
+    expect(JSON.parse(options.body as string)).toEqual({to: 'synccollaborate'});
+
+    fetch.mockResolvedValueOnce(reply({...freeSubscription, premium: true, plan: 'cloud sync', paid_until: '2027-02-01T00:00:00Z'}));
+    const resumed = await cloud.resumeSubscription();
+    expect(resumed.premium).toBe(true);
+    const [url2, options2] = fetch.mock.calls[1] as [URL, RequestInit];
+    expect(url2.pathname).toBe('/payment/resume');
+    expect(options2.method).toBe('POST');
+});

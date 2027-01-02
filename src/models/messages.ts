@@ -1,4 +1,4 @@
-export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | CloudStatusMessage | CloudDevicesMessage | CloudRenameDeviceMessage | CloudLogoutMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | BackupCodeMessage | WindowStateMessage | OpenRepoMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
+export type Message = Command | WelcomeMessage | CheckWelcomeStatusMessage | CloudLoginMessage | CloudLoginCheckMessage | CloudLoginCancelMessage | CloudRequestsMessage | CloudApproveMessage | CloudEnrollMessage | CloudSignupCheckMessage | CloudStatusMessage | CloudDevicesMessage | CloudRenameDeviceMessage | CloudLogoutMessage | CloudPaymentConvertMessage | CloudPaymentResumeMessage | LocalLoginMessage | CheckLoggedIn | RenderMermaidMessage | LogOutMessage | CloudSignupMessage | BackupNowMessage | BackupStatusMessage | BackupScheduleMessage | BackupCodeMessage | WindowStateMessage | OpenRepoMessage | PreferencesGetMessage | PreferencesSaveMessage | MigrationStatusMessage | ResolveMigrationMessage | BackupListMessage | BackupReviewMessage | BackupRestoreMessage;
 
 export interface BackupCodeMessage { kind: "backupcode"; }
 export interface WindowStateMessage { kind: "windowstate"; }
@@ -115,6 +115,15 @@ export interface CloudRenameDeviceMessage {
 
 export interface CloudLogoutMessage {
     kind: "cloudlogout",
+};
+
+export interface CloudPaymentConvertMessage {
+    kind: "cloudpaymentconvert",
+    to: import("src/libs/api/cloud").ConvertTarget,
+};
+
+export interface CloudPaymentResumeMessage {
+    kind: "cloudpaymentresume",
 };
 
 export interface CloudEnrollMessage {

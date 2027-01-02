@@ -45,10 +45,20 @@ export type IncrementalBackup = {
   part_count: number;
 };
 
+/** The subscription view reported by `/auth/me` and the payment endpoints. */
+export type SubscriptionStatus = {
+  premium: boolean;
+  plan: 'cloud sync' | 'sync collaborate' | null;
+  paused: boolean;
+  paused_remaining_seconds: number;
+  paid_until: string | null;
+};
+
 export type AccountInfo = {
   id: string;
   username: string | null;
   verified: boolean;
+  subscription: SubscriptionStatus;
 };
 
 export type DeviceInfo = {
